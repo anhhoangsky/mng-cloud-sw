@@ -274,6 +274,38 @@ enum Strings {
     static let duplicatesAnalyzedSuffix = " ảnh đã phân tích trên cả hai đám mây · "
     static let duplicatesGroupSuffix = " nhóm gần giống nhau"
     static let duplicatesPendingHashes = " · một số ảnh còn chờ tạo thumbnail"
+    static let duplicatesView = "Xem"
+    static let duplicateSelectGroup = "Chọn cả nhóm"
+    static let duplicateDeselectGroup = "Bỏ chọn nhóm"
+
+    static func duplicatesSelected(_ count: Int) -> String {
+        "Đã chọn \(MNGFormat.number(Int64(count))) ảnh"
+    }
+
+    static func duplicatesDeleteAction(_ count: Int) -> String {
+        count <= 0 ? delete : "Xóa \(MNGFormat.number(Int64(count)))"
+    }
+
+    static func duplicatesDeleteTitle(_ count: Int) -> String {
+        "Xóa \(MNGFormat.number(Int64(count))) ảnh trùng lặp?"
+    }
+
+    static func duplicatesDeleteConfirm(_ count: Int) -> String {
+        "Xóa \(MNGFormat.number(Int64(count))) ảnh"
+    }
+
+    static let duplicatesDeleteBody =
+        "Ảnh đã chọn sẽ bị xóa khỏi đám mây.\nThao tác này không thể hoàn tác từ MNG Cloud. Ảnh Live Photo sẽ xóa cả phần video đi kèm."
+
+    static func duplicatesDeleted(_ count: Int) -> String {
+        count <= 1
+            ? "Đã xóa ảnh trùng lặp."
+            : "Đã xóa \(MNGFormat.number(Int64(count))) ảnh trùng lặp."
+    }
+
+    static func duplicatesDeletePartial(removed: Int, total: Int, failed: Int) -> String {
+        "Đã xóa \(MNGFormat.number(Int64(removed)))/\(MNGFormat.number(Int64(total))) ảnh. \(MNGFormat.number(Int64(failed))) ảnh chưa xóa được."
+    }
 
     static func duplicateGroupTitle(_ index: Int) -> String {
         "Nhóm \(index)"

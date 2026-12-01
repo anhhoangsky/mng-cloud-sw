@@ -106,6 +106,10 @@ final class LibraryModel {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var requestSeq = 0
+    /// Snapshot of the page rows removed by another surface (the duplicate
+    /// drawer), kept until its delete request settles so a failure can put the
+    /// rows back at their original positions.
+    @ObservationIgnored private var externalDeleteSnapshots: [UUID: [RemovedItem]] = [:]
 
     init(
         client: MNGAPIClient,
@@ -775,6 +779,25 @@ final class LibraryModel {
             }
             return results
         }
+    }
+
+    // MARK: - External deletes
+
+    /// The duplicate drawer owns its own delete request. It removes ids from
+    /// the timeline optimistically and tells the library through these three
+    /// methods, which reuse the same rollback rules as a library delete.
+    func beginExternalDelete(token: UUID, ids: Set<Int64>) {
+        guard !ids.isEmpty else { return }
+        externalDeleteSnapshots[token] = page.remove(ids: ids)
+    }
+
+    func restoreExternalDelete(token: UUID, ids: Set<Int64>) {
+        guard let snapshot = externalDeleteSnapshots[token] else { return }
+        page.restore(snapshot.filter { ids.contains($0.item.id) })
+    }
+
+    func settleExternalDelete(token: UUID) {
+        externalDeleteSnapshots[token] = nil
     }
 
     // MARK: - Downloads

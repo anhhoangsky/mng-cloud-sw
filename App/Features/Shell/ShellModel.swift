@@ -214,6 +214,30 @@ final class ShellModel {
         duplicates.onUnauthorized = { [weak self] in
             self?.expireSession()
         }
+        duplicates.onToast = { [weak self] message in
+            self?.notify(message)
+        }
+        // Deleting from the duplicate drawer must leave the timeline, Search
+        // and Albums too, so reuse the same tokenized fan-out as a library
+        // delete. The drawer owns the network request; the other models only
+        // reconcile their snapshots.
+        duplicates.onDeleteRemoved = { [weak self] token, ids in
+            guard let self else { return }
+            library.beginExternalDelete(token: token, ids: ids)
+            search.beginDelete(token: token, ids: ids, fromSearch: tab == .search)
+            albums.beginDelete(token: token, ids: ids)
+        }
+        duplicates.onDeleteRestored = { [weak self] token, ids in
+            guard let self else { return }
+            library.restoreExternalDelete(token: token, ids: ids)
+            search.restoreDelete(token: token, ids: ids, fromSearch: tab == .search)
+            albums.restoreDelete(token: token, ids: ids)
+        }
+        duplicates.onDeleteSettled = { [weak self] token in
+            self?.library.settleExternalDelete(token: token)
+            self?.search.settleDelete(token: token)
+            self?.albums.settleDelete(token: token)
+        }
         vault.onUnauthorized = { [weak self] in
             self?.expireSession()
         }

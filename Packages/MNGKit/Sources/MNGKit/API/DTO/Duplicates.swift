@@ -41,6 +41,12 @@ public struct DuplicateGroup: Decodable, Equatable, Sendable {
     public let similarity: Int64
     public let date: Int64
 
+    public init(items: [DuplicateItem], similarity: Int64, date: Int64) {
+        self.items = items
+        self.similarity = similarity
+        self.date = date
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         items = try container.mngValue(.items, default: [])

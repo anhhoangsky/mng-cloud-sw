@@ -92,10 +92,15 @@ usable in the simulator.
 - [ ] The sheet shows `hashed/total` and the pending-thumbnail note when
       `hashed < total`.
 - [ ] "Xem thêm N nhóm" reveals 30 more groups at a time.
-- [ ] Tapping a thumbnail opens the viewer with the whole group.
+- [ ] Tapping a thumbnail selects it (accent ring + check) and tapping it again
+      clears the pick; the fixed header counts the selected photos.
+- [ ] "Chọn cả nhóm" selects every photo in the group and turns into
+      "Bỏ chọn nhóm" when the whole group is picked.
+- [ ] "Xem" opens the viewer with the whole group.
+- [ ] "Xóa N" asks for confirmation, removes the photos from the cloud and from
+      the timeline/Search/Albums; a failed request puts its photos back.
 - [ ] Closing and opening the duplicate sheet a second time does not crash;
       the previous groups stay visible while the new list loads.
-- [ ] Deleting from that viewer removes the item and updates the library.
 
 ## Vault (`mng-vault/v1`)
 

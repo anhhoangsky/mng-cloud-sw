@@ -19,7 +19,7 @@ Legend: ✅ done · 🟡 in progress · ⏳ not started · ➖ not applicable on
 | Search | 280 ms debounce, 5 chips, 4 hints, 300-result cap, return target | 🟡 ported: debounce/submit/chip paths, five chips, four album hints, 300 cap, delete-aware meta, Search/Albums return target; device check pending |
 | Connections | cloud cards, health dot, active check, WebDAV copy, iCloud row | 🟡 ported: cloud cards with health dots, active check, WebDAV copy and the full iCloud importer sheet; device check pending |
 | Settings | Kết nối / iCloud / Thư viện / Tài khoản / Giới thiệu; test, rescan, retry thumbs, clear temp | 🟡 ported: cloud probe rows, iCloud status, scan/thumbs/tmp actions, storage, duplicates entry, account/about; device check pending |
-| Duplicates | legacy summary, 30 groups per page, open group in viewer | 🟡 ported: summary + pending-thumbnail note, 30 groups per page, 128 pt grid, group-seeded viewer; device check pending |
+| Duplicates | legacy summary, selection + delete, group pick/view, 30 groups per page | 🟡 ported: summary + pending-thumbnail note, tap-to-pick with accent ring/check, per-group "Xem" and "Chọn cả nhóm" toggle, fixed header with selected count and delete confirmation, 104/128 pt adaptive grid, 30 groups per page, group-seeded viewer; device check pending |
 | Vault | native list/unlock/browse/upload/folder/delete/auto-lock (the Seafile E2EE reader was removed from the web app) | 🟡 ported: vault list, unlock, browser with folders/search, 4 MiB chunked upload, encrypted preview, rename, delete, library → vault move, 15-minute auto-lock; device check pending |
 | Editor | rotate → flip → crop, adjustments, filters, text, AI, JPEG/PNG/WebP export | 🟡 ported: `mng-edit` pixel pipeline, six native tabs (Tinh chỉnh / Chân dung / Bộ lọc / Chữ / AI / Cắt), twenty-six sliders across the two parameter decks, twenty-nine Aurum presets decoded from the shared `filters.json` spec with six categories and the seven-slider tone tune, saved personal presets, text layers with CoreText export burn and an on-photo frame, continuous ±180° crop rotation with cover fill, ratio + screen presets, crop scrim/grid/bevel handles, perspective correction, an on-device Vision AI tab (background remove/person/blur/white, five retouch passes, model picker, mask brush with live blur/retouch preview, progress/cancel and AI-only undo), hold-to-compare, export sheet with quality and the two save modes, multipart upload; the six portrait reshape sliders are wired through the shared warp engine (Vision landmarks, preview/export identical), the four beauty sliders run through a line-by-line port of the web's R/G/B mask builder and `main.glsl` portrait pass (the mask builds in the same Vision task as the anchors), the Chân dung tab applies the three chain presets decoded from the shared `presets.json` spec, the free-liquify field plus its 640-dab history are ported (`LiquifyField`, RG = drag in source UV, preview/export identical) with a native source-space brush (1–20 % size, gold ring, one undo step per stroke, clear), and clarity/sharpen/denoise run through `DetailKernel` (sections 1–3 of `main.glsl`); device check pending |
 | Admin | lazy mount, users, password, activate, admin, delete, scan | 🟡 ported: Settings row for admins only, lazy list, create/reset/reprovision/update/delete/scan; device check pending |
@@ -131,8 +131,12 @@ Legend: ✅ done · 🟡 in progress · ⏳ not started · ➖ not applicable on
   detail sheet still owns the read-only status refresh.
 - Duplicates reloads on every open, shows `hashed/total` and the pending-thumbnail
   suffix when `hashed < total`, reveals 30 groups at a time and opens the shared
-  viewer seeded with the full group. Delete/favorite from that viewer flow through
-  the same `LibraryModel` mutations and rollback path.
+  viewer through each group's "Xem" button. Tapping a thumbnail picks it (accent
+  ring and tick) instead of opening it; "Chọn cả nhóm" toggles the whole group,
+  and the fixed header carries the selected count and the delete confirmation.
+  A successful delete leaves the timeline, Search and Albums through the same
+  tokenized rollback path as a library delete; failed ids return to their groups
+  and stay selected.
 - The admin row is intentionally absent until P9; storage is read-only, matching
   the web UI.
 - CI run `42858021122` passed all package tests, the unsigned simulator build,
