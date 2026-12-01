@@ -283,7 +283,11 @@ final class PhotoBackupEngine {
         // queued behind the stalled ones.
         if !reconciled {
             reconciled = true
-            try? await Task.sleep(for: .seconds(2))
+            // The background session reconnects asynchronously after a
+            // relaunch. Give it a moment before deciding that a task it may
+            // still run is gone; a false negative only re-queues the job, but
+            // it is cheap to avoid.
+            try? await Task.sleep(for: .seconds(5))
             await reconcileRunningTasks()
         }
         let discovered = discover()
