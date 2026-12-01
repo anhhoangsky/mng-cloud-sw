@@ -178,6 +178,25 @@ public actor MNGAPIClient {
         return try await perform(request)
     }
 
+    /// Upload one diagnostics report.
+    ///
+    /// The report is a JSON object built by the app. The server stores it
+    /// under the signed-in owner, so the request needs the session cookie and
+    /// the CSRF token like every other mutation.
+    public func sendDiagnostics(_ report: Data) async throws -> DiagnosticsUploadResponse {
+        var request = try makeRequest(
+            method: .post,
+            path: "/v1/diagnostics",
+            body: report,
+            csrf: true
+        )
+        // A report can carry several system hang/crash payloads and the app
+        // log. The default 30 s request timeout is meant for small JSON
+        // calls; a slow mobile uplink needs longer.
+        request.timeoutInterval = 120
+        return try await perform(request)
+    }
+
     // MARK: - Items
 
     public func items(_ filters: ItemFilters) async throws -> ItemsResponse {

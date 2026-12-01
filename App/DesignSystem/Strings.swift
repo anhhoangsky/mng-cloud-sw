@@ -139,6 +139,11 @@ enum Strings {
     static let backupVideosBody = "Video mới trên máy cũng được tải lên."
     static let backupRunNow = "Sao lưu ngay"
     static let backupRunNowBody = "Quét thư viện ảnh và tải những gì còn thiếu."
+    static let backupModeTitle = "Chế độ màn hình sao lưu"
+    static let backupModeBody = "Giữ app bật với màn hình tối để sao lưu mà không tốn pin."
+    static let backupModeHint = "Chạm vào màn hình để thoát."
+    static let backupModeDone = "Đã sao lưu xong."
+    static let backupModeExit = "Thoát chế độ màn hình sao lưu"
 
     static func backupPending(_ count: Int) -> String {
         "\(count) mục đang chờ"
@@ -167,6 +172,35 @@ enum Strings {
             year: parts.year ?? 0
         )
         return "Lần cuối \(day)"
+    }
+
+    // Diagnostics
+    static let diagnosticsRowTitle = "Gửi log lỗi"
+    static let diagnosticsRowBody = "Gửi thông tin kỹ thuật để tìm nguyên nhân app bị treo."
+    static let diagnosticsTitle = "Gửi log lỗi"
+    static let diagnosticsIntro = "Báo cáo gồm phiên bản app, thiết bị, trạng thái thư viện, nhật ký gần đây và báo cáo treo do iOS ghi lại."
+    static let diagnosticsPrivacy = "Không gửi ảnh, video, mật khẩu hay cookie. Báo cáo chỉ được lưu trên máy chủ của bạn."
+    static let diagnosticsDevice = "Thiết bị"
+    static let diagnosticsVersion = "Phiên bản"
+    static let diagnosticsLog = "Nhật ký"
+    static let diagnosticsSystemReports = "Báo cáo treo"
+    static let diagnosticsSend = "Gửi log"
+    static let diagnosticsSending = "Đang gửi…"
+    static let diagnosticsSent = "Đã gửi log"
+    static let diagnosticsSentBody = "Cảm ơn bạn. Mã báo cáo:"
+    static let diagnosticsCopy = "Sao chép log"
+    static let diagnosticsCopied = "Đã sao chép log."
+    static let diagnosticsFailed = "Không gửi được log."
+    static let diagnosticsRetry = "Thử lại"
+    static let diagnosticsNoReports = "Chưa có"
+    static let diagnosticsLogEmpty = "Chưa có nhật ký."
+
+    static func diagnosticsReports(_ count: Int) -> String {
+        "\(count) báo cáo"
+    }
+
+    static func diagnosticsLogSize(_ bytes: Int) -> String {
+        MNGFormat.bytes(Int64(bytes))
     }
 
     static func selectedCount(_ count: Int) -> String {

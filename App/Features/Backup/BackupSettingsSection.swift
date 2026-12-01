@@ -10,6 +10,7 @@ struct BackupSettingsSection: View {
     let engine: PhotoBackupEngine
 
     @State private var isWorking = false
+    @State private var showBackupMode = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -38,6 +39,10 @@ struct BackupSettingsSection: View {
                     divider
 
                     runRow
+
+                    divider
+
+                    backupModeRow
                 }
             }
             .padding(.horizontal, 14)
@@ -55,6 +60,9 @@ struct BackupSettingsSection: View {
                 .foregroundStyle(Palette.text3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
+        }
+        .fullScreenCover(isPresented: $showBackupMode) {
+            BackupModeView(engine: engine)
         }
     }
 
@@ -228,6 +236,42 @@ struct BackupSettingsSection: View {
         }
         .buttonStyle(.plain)
         .disabled(isWorking)
+    }
+
+    private var backupModeRow: some View {
+        Button {
+            showBackupMode = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "moon.fill")
+                    .font(Font.mng(15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 29, height: 29)
+                    .background(
+                        Palette.text3,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Strings.backupModeTitle)
+                        .font(Font.mng(15, weight: .semibold))
+                        .foregroundStyle(Palette.text)
+                    Text(Strings.backupModeBody)
+                        .font(Font.mng(12))
+                        .foregroundStyle(Palette.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(Font.mng(11, weight: .semibold))
+                    .foregroundStyle(Palette.text4)
+            }
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Actions

@@ -22,7 +22,12 @@ struct AppRootView: View {
             }
         }
         .task {
+            Diagnostics.shared.record("session start")
             await store.start()
+            Diagnostics.shared.record("session start finished phase=\(store.phase)")
+        }
+        .onChange(of: store.phase) { _, phase in
+            Diagnostics.shared.record("session phase \(phase)")
         }
     }
 }

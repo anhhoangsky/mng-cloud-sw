@@ -154,9 +154,18 @@ final class LibraryModel {
         olderState = .idle
         olderExhausted = false
         loadState = .loading
+        Diagnostics.shared.record(
+            "library reload layout=\(filters.layout.rawValue) "
+                + "kind=\(filters.kind.rawValue) cloud=\(cloud)"
+        )
         defer {
             if seq == requestSeq {
                 revision &+= 1
+                Diagnostics.shared.record(
+                    "library reload done state=\(String(describing: loadState)) "
+                        + "items=\(page.items.count) total=\(page.total) "
+                        + "years=\(years.count) months=\(months.count)"
+                )
             }
         }
 
@@ -277,6 +286,7 @@ final class LibraryModel {
         guard activeAlbum == nil, filters.isTimeline, page.hasMore, olderState != .loading else { return }
         let seq = requestSeq
         olderState = .loading
+        Diagnostics.shared.record("library older start offset=\(page.count)")
         do {
             let response = try await client.items(
                 requestFilters(offset: page.count)
@@ -287,6 +297,10 @@ final class LibraryModel {
             }
             page.append(response)
             olderState = .idle
+            Diagnostics.shared.record(
+                "library older done items=\(page.items.count) "
+                    + "total=\(page.total) exhausted=\(olderExhausted)"
+            )
         } catch let error as APIError {
             guard seq == requestSeq else { return }
             olderState = .idle

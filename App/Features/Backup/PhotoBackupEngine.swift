@@ -151,6 +151,7 @@ final class PhotoBackupEngine {
     var pendingCount: Int { queue.count }
 
     func setEnabled(_ value: Bool) {
+        Diagnostics.shared.record("backup enabled=\(value)")
         settings.isEnabled = value
         saveSettings()
         status = value ? .idle : .off
@@ -206,8 +207,11 @@ final class PhotoBackupEngine {
     func requestAuthorization() async -> PHAuthorizationStatus {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined {
-            return await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            let granted = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            Diagnostics.shared.record("backup permission=\(granted.rawValue)")
+            return granted
         }
+        Diagnostics.shared.record("backup permission=\(status.rawValue)")
         return status
     }
 
@@ -272,6 +276,9 @@ final class PhotoBackupEngine {
     }
 
     private func performRun(client: MNGAPIClient) async {
+        Diagnostics.shared.record(
+            "backup run start queue=\(queue.count) inFlight=\(inFlightJobs)"
+        )
         status = .scanning
         // A task the system no longer knows about must not block the queue.
         //
@@ -295,6 +302,9 @@ final class PhotoBackupEngine {
         let discovered = discover()
         merge(discovered)
         pruneHandled()
+        Diagnostics.shared.record(
+            "backup scan discovered=\(discovered.count) queue=\(queue.count)"
+        )
 
         let due = queue.filter { job in
             guard job.taskIDs.isEmpty else { return false }
@@ -302,6 +312,7 @@ final class PhotoBackupEngine {
             return next <= Date()
         }
         guard !due.isEmpty else {
+            Diagnostics.shared.record("backup run idle queue=\(queue.count)")
             status = .idle
             lastRun = Date()
             saveState()
@@ -312,6 +323,7 @@ final class PhotoBackupEngine {
         lastRun = Date()
         status = .idle
         saveState()
+        Diagnostics.shared.record("backup run done queue=\(queue.count)")
     }
 
     /// Hand the next few due jobs to the background session.
@@ -331,6 +343,9 @@ final class PhotoBackupEngine {
         }
         let batch = Array(due.prefix(slots))
         guard !batch.isEmpty else { return }
+        Diagnostics.shared.record(
+            "backup pump jobs=\(batch.count) inFlight=\(inFlightJobs)"
+        )
 
         isPumping = true
         defer { isPumping = false }
@@ -648,6 +663,7 @@ final class PhotoBackupEngine {
         removeStagedFiles(job.id)
         let staged = await stage(job)
         guard !staged.isEmpty else {
+            Diagnostics.shared.record("backup unreadable name=\(job.name)")
             recordFailure(job, reason: Strings.backupFailedUnreadable)
             return
         }
@@ -669,6 +685,7 @@ final class PhotoBackupEngine {
         )
         if takenAt > 0, size > 0,
            (try? await client.mediaMatch(takenAt: takenAt, size: size)) == true {
+            Diagnostics.shared.record("backup already present name=\(job.name)")
             skipped += 1
             markHandled(job)
             removeStagedFiles(job.id)
@@ -736,6 +753,9 @@ final class PhotoBackupEngine {
                 self?.addTaskID(taskID, for: job.id)
             }
         }
+        Diagnostics.shared.record(
+            "backup enqueued name=\(job.name) parts=\(preparedParts.count)"
+        )
     }
 
     private func addTaskID(_ taskID: Int, for jobID: UUID) {
@@ -750,6 +770,10 @@ final class PhotoBackupEngine {
 
     private func recordFailure(_ job: Job, reason: String) {
         guard let index = queue.firstIndex(where: { $0.id == job.id }) else { return }
+        Diagnostics.shared.record(
+            "backup failure name=\(job.name) attempt=\(queue[index].attempts + 1) "
+                + "reason=\(reason)"
+        )
         queue[index].attempts += 1
         if queue[index].attempts >= Self.maximumAttempts {
             // The file cannot be read (it may live only in iCloud); give up
@@ -800,6 +824,11 @@ final class PhotoBackupEngine {
         guard let index = queue.firstIndex(where: { $0.id == jobID }) else { return }
         // A completion of a task this job does not know any more is stale.
         guard queue[index].taskIDs.remove(taskID) != nil else { return }
+        Diagnostics.shared.record(
+            "backup completion name=\(queue[index].name) "
+                + "succeeded=\(succeeded) status=\(statusCode) "
+                + "attempt=\(queue[index].attempts + 1)"
+        )
         if queue[index].taskIDs.isEmpty {
             // The system is done with the body of this attempt. The next
             // attempt stages a fresh one, so keeping it would leave a copy

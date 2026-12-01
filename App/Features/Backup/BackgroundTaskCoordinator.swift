@@ -133,6 +133,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // Start recording before anything else: the launch log is the first
+        // thing a freeze report needs.
+        Diagnostics.shared.start()
         BackgroundTaskCoordinator.shared.register()
         // Remove the temporary copies and backup scratch of a previous run
         // before this one starts adding to them.
@@ -142,6 +145,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         BackgroundTaskCoordinator.shared.schedule()
+    }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        // Diagnostics also observes the notification; this entry makes the
+        // delegate path explicit in case the notification is coalesced.
+        Diagnostics.shared.record("memory warning from delegate")
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {

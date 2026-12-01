@@ -9,6 +9,8 @@ struct SettingsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.openURL) private var openURL
 
+    @State private var showDiagnostics = false
+
     private var settings: SettingsModel { model.settings }
     private var isCompact: Bool { sizeClass == .compact }
 
@@ -34,6 +36,9 @@ struct SettingsView: View {
             // The PWA refreshes the iCloud row whenever Settings opens; it never
             // polls in the background.
             await model.icloud.load()
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            DiagnosticsView(model: model)
         }
     }
 
@@ -284,6 +289,22 @@ struct SettingsView: View {
                     tint: Palette.accent,
                     title: Strings.duplicatesRowTitle,
                     subtitle: Strings.duplicatesRowBody
+                ) {
+                    chevron
+                }
+            }
+            .buttonStyle(.plain)
+
+            divider
+
+            Button {
+                showDiagnostics = true
+            } label: {
+                SettingsRowLabel(
+                    icon: "ladybug",
+                    tint: Palette.orange,
+                    title: Strings.diagnosticsRowTitle,
+                    subtitle: Strings.diagnosticsRowBody
                 ) {
                     chevron
                 }

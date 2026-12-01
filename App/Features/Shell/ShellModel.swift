@@ -440,6 +440,7 @@ final class ShellModel {
             }
         }
         tab = next
+        Diagnostics.shared.setScreen("tab:\(next.rawValue)")
         if next == .albums {
             Task { [weak self] in
                 await self?.albums.loadIfNeeded()
@@ -511,16 +512,19 @@ final class ShellModel {
     // MARK: - Modals
 
     func presentConnections() {
+        Diagnostics.shared.setScreen("sheet:connections")
         activeSheet = .connections
     }
 
     func presentICloud() {
+        Diagnostics.shared.setScreen("sheet:icloud")
         activeSheet = .icloud
     }
 
     func presentDuplicates() {
         // A sheet of an earlier session must never open a stale viewer.
         pendingViewerRequest = nil
+        Diagnostics.shared.setScreen("sheet:duplicates")
         activeSheet = .duplicates
     }
 
@@ -541,6 +545,7 @@ final class ShellModel {
     /// Open the administration console. Only administrators can reach it.
     func presentAdmin() {
         guard store.session?.me.isAdmin == true else { return }
+        Diagnostics.shared.setScreen("sheet:admin")
         activeSheet = .admin
     }
 
@@ -554,6 +559,7 @@ final class ShellModel {
     }
 
     func presentPersonEdit(_ person: Person) {
+        Diagnostics.shared.setScreen("sheet:person")
         albums.beginEditPerson(person)
         activeSheet = .person
     }
@@ -592,10 +598,13 @@ final class ShellModel {
     private func handle(_ event: LibraryEvent) {
         switch event {
         case .toast(let message):
+            Diagnostics.shared.record("toast \(message)")
             notify(message)
         case .unauthorized:
+            Diagnostics.shared.record("session expired by a 401")
             expireSession()
         case .share(let file):
+            Diagnostics.shared.record("share \(file.filename)")
             if let old = shareFile, old.url != file.url {
                 try? FileManager.default.removeItem(at: old.url.deletingLastPathComponent())
             }
@@ -606,6 +615,7 @@ final class ShellModel {
     /// 401 from any tab ends the session exactly once; the session state
     /// machine owns the retry/login transition.
     func expireSession() {
+        Diagnostics.shared.setScreen("login:expired")
         pendingViewerRequest = nil
         Task { [weak self] in
             guard let self else { return }
