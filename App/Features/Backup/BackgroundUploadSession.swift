@@ -33,11 +33,13 @@ final class BackgroundUploadSession: NSObject, @unchecked Sendable {
         // does not depend on a cookie jar that is not there yet.
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
-        // A whole transfer may take hours on a slow line, but a single
-        // request may not wait for an hour in the queue of the server: the
-        // default of 60 seconds cut the uploads off while they were still
-        // queued behind the other photos of the same owner.
-        configuration.timeoutIntervalForRequest = 30 * 60
+        // A background transfer may take hours, but the request must not sit
+        // on a dead connection for half of them. This is the idle timeout:
+        // while bytes keep moving it does not fire. Saving a large video can
+        // take the server a couple of minutes after the last byte arrives, so
+        // leaving ten minutes of room here avoids cutting that save off while
+        // still failing a dead connection long before the old half hour.
+        configuration.timeoutIntervalForRequest = 600
         configuration.timeoutIntervalForResource = 7 * 24 * 60 * 60
         return URLSession(
             configuration: configuration,

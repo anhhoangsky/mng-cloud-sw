@@ -102,6 +102,10 @@ final class PhotoBackupEngine {
     private var settings = Settings()
     private var runTask: Task<Void, Never>?
     private var changeObserver: PhotoLibraryObserver?
+    /// Whether the tasks the system still runs were compared with the queue.
+    /// This only has to happen once per launch; doing it during a run can
+    /// mistake a task that is being handed over for a dead one.
+    private var reconciled = false
     /// One batch of staging is being handed to the session.
     private var isPumping = false
     /// The staged files of the running jobs, so they can be removed when the
@@ -268,7 +272,20 @@ final class PhotoBackupEngine {
     private func performRun(client: MNGAPIClient) async {
         status = .scanning
         // A task the system no longer knows about must not block the queue.
-        await reconcileRunningTasks()
+        //
+        // This is a launch-time check, not a check of every run: the
+        // background session reconnects asynchronously, and a task that is
+        // still running must never be treated as gone. It used to be done on
+        // every scan and the body files of those tasks were deleted, so the
+        // system closed the upload after the first few kilobytes. Seafile
+        // then waited for the rest of the announced length for an hour while
+        // holding one of its six WebDAV workers, and every owner's uploads
+        // queued behind the stalled ones.
+        if !reconciled {
+            reconciled = true
+            try? await Task.sleep(for: .seconds(2))
+            await reconcileRunningTasks()
+        }
         let discovered = discover()
         merge(discovered)
         pruneHandled()
@@ -343,19 +360,17 @@ final class PhotoBackupEngine {
     /// The task identifier of a background session is only unique inside one
     /// session instance, so the ids of a relaunch do not match. The job id in
     /// the task description does, so the running tasks are matched by it.
+    ///
+    /// The multipart body is deliberately kept. The task list is the only
+    /// proof that a body is unused, and deleting one that a transfer is still
+    /// reading truncates the upload. The bodies are removed when the job
+    /// settles, and a launch purges the ones no job references.
     private func reconcileRunningTasks() async {
         let running = await BackgroundUploadSession.shared.runningJobIDs()
         var changed = false
         for index in queue.indices where !queue[index].taskIDs.isEmpty {
             if !running.contains(queue[index].id) {
                 queue[index].taskIDs.removeAll()
-                // The system is no longer reading the body of this attempt;
-                // the next attempt stages a fresh one. Keeping it would leave
-                // a copy of every photo a killed run had started.
-                for url in queue[index].scratch ?? [] {
-                    try? FileManager.default.removeItem(at: url)
-                }
-                queue[index].scratch = []
                 changed = true
             }
         }
@@ -652,23 +667,31 @@ final class PhotoBackupEngine {
         }
 
         stagedFiles[job.id] = preparedParts.map(\.bodyFile)
+        // The state has to reference the bodies before the session starts
+        // reading them. If the app is killed between the enqueue and the
+        // bookkeeping, the launch purge works from this list; a body that is
+        // missing here would be deleted while the system still uploads it and
+        // the cloud would wait for the rest of the announced size.
+        if let index = queue.firstIndex(where: { $0.id == job.id }) {
+            var scratch = queue[index].scratch ?? []
+            scratch.append(contentsOf: preparedParts.map(\.bodyFile))
+            queue[index].scratch = scratch
+            saveState()
+        }
         for part in preparedParts {
             BackgroundUploadSession.shared.enqueue(
                 jobID: job.id,
                 request: part.request,
                 bodyFile: part.bodyFile
             ) { [weak self] taskID in
-                self?.addTaskID(taskID, bodyFile: part.bodyFile, for: job.id)
+                self?.addTaskID(taskID, for: job.id)
             }
         }
     }
 
-    private func addTaskID(_ taskID: Int, bodyFile: URL, for jobID: UUID) {
+    private func addTaskID(_ taskID: Int, for jobID: UUID) {
         guard let index = queue.firstIndex(where: { $0.id == jobID }) else { return }
         queue[index].taskIDs.insert(taskID)
-        var scratch = queue[index].scratch ?? []
-        scratch.append(bodyFile)
-        queue[index].scratch = scratch
         saveState()
     }
 
