@@ -60,6 +60,15 @@ struct BackupPicker: UIViewControllerRepresentable {
             self.onPick = onPick
             let base = FileManager.default.temporaryDirectory
                 .appendingPathComponent("mng-backup-pick", isDirectory: true)
+            // A previous pick that was not uploaded (or whose upload was
+            // interrupted) leaves a full copy of every selected file here.
+            let leftovers = try? FileManager.default.contentsOfDirectory(
+                at: base,
+                includingPropertiesForKeys: nil
+            )
+            for url in leftovers ?? [] {
+                try? FileManager.default.removeItem(at: url)
+            }
             try? FileManager.default.createDirectory(
                 at: base,
                 withIntermediateDirectories: true

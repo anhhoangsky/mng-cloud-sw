@@ -134,6 +134,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         BackgroundTaskCoordinator.shared.register()
+        // Remove the temporary copies and backup scratch of a previous run
+        // before this one starts adding to them.
+        StorageCleanup.run()
         return true
     }
 

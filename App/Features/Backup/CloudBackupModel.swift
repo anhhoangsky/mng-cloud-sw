@@ -55,6 +55,11 @@ final class CloudBackupModel {
 
         for job in jobs {
             currentName = job.name
+            // The picker copied this file into the temporary directory for
+            // this run. Drop it as soon as the job settles, or a large
+            // selection would keep a second copy of every photo on the
+            // device until the system decides to purge the directory.
+            defer { try? FileManager.default.removeItem(at: job.url) }
             do {
                 // The capture date travels with the upload: a phone names its
                 // photos `IMG_1234.HEIC`, so the name carries no date and the

@@ -358,6 +358,38 @@ public actor MNGAPIClient {
         }
     }
 
+    /// The directory that holds the multipart body of a background upload.
+    ///
+    /// A background session can only send from a file, so the envelope and
+    /// the photo are concatenated into a scratch file here. The owner of the
+    /// transfer removes it when the task completes; leftovers of a process
+    /// that was killed are removed at launch by `purgeUploadScratch`.
+    public static var uploadScratchDirectory: URL {
+        let base = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("mng-upload-body", isDirectory: true)
+    }
+
+    /// Remove the multipart bodies no live transfer needs any more.
+    ///
+    /// A backup used to leave one full copy of every photo in Application
+    /// Support after the app was killed, and each launch could add another
+    /// copy of the library. The queue passes the bodies of the transfers the
+    /// system is still running; everything else is safe to drop.
+    public static func purgeUploadScratch(keeping: Set<URL> = []) {
+        let manager = FileManager.default
+        let directory = uploadScratchDirectory
+        let contents = try? manager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        )
+        let keep = Set(keeping.map(\.standardizedFileURL))
+        for url in contents ?? [] where !keep.contains(url.standardizedFileURL) {
+            try? manager.removeItem(at: url)
+        }
+    }
+
     /// Write the multipart envelope and the file into one scratch file.
     ///
     /// The scratch file lives in Application Support, not in the temporary
@@ -371,10 +403,7 @@ public actor MNGAPIClient {
         mime: String,
         takenAt: Int64 = 0
     ) throws -> URL {
-        let base = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        let directory = base.appendingPathComponent("mng-upload-body", isDirectory: true)
+        let directory = Self.uploadScratchDirectory
         try? FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true

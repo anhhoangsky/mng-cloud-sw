@@ -46,6 +46,13 @@ final class PhotoBackupEngine {
         var attempts: Int
         /// The earliest moment the next attempt may start.
         var nextAttempt: Date?
+        /// The multipart bodies of the transfers the system is running.
+        ///
+        /// The staging copies do not survive a relaunch, but a background
+        /// transfer still reads its body after the app was relaunched. Saving
+        /// these paths is what lets the next launch tell a live body apart
+        /// from the leftover of a killed run.
+        var scratch: [URL]?
     }
 
     /// What the user can change.
@@ -60,6 +67,14 @@ final class PhotoBackupEngine {
 
     /// How many times a job is tried before it is given up on.
     private static let maximumAttempts = 5
+
+    /// How many jobs may be staged and in flight at once.
+    ///
+    /// Staging copies the photo and the multipart envelope copies it again,
+    /// so a pass that staged the whole queue could hold every photo on the
+    /// device twice. A completion starts the next job, keeping the queue
+    /// moving without ever owning the library.
+    private static let maximumInFlight = 4
 
     static let shared = PhotoBackupEngine()
 
@@ -87,8 +102,11 @@ final class PhotoBackupEngine {
     private var settings = Settings()
     private var runTask: Task<Void, Never>?
     private var changeObserver: PhotoLibraryObserver?
+    /// One batch of staging is being handed to the session.
+    private var isPumping = false
     /// The staged files of the running jobs, so they can be removed when the
-    /// transfer is done.
+    /// transfer is done. The multipart bodies also live in `Job.scratch`; the
+    /// staging copies only live here, because a relaunch never reads them.
     private var stagedFiles: [UUID: [URL]] = [:]
 
     /// The client is owned by the shell; without a session there is nothing to
@@ -106,8 +124,17 @@ final class PhotoBackupEngine {
         failed = state.failed
         lastRun = state.lastRun
         status = settings.isEnabled ? .idle : .off
-        // The staging directory holds the leftovers of a run that was killed.
-        Self.purgeStaging()
+        // A run that was killed leaves its staged copies behind, and the
+        // multipart bodies of the transfers it had started used to stay
+        // forever: every launch could add another copy of the library and
+        // fill the device. The bodies a live transfer still reads are kept;
+        // everything else is dropped.
+        let referenced = Set(
+            queue.flatMap { $0.scratch ?? [] }
+                .map(\.standardizedFileURL)
+        )
+        Self.purgeStaging(keeping: referenced)
+        MNGAPIClient.purgeUploadScratch(keeping: referenced)
     }
 
     // MARK: - Settings
@@ -258,17 +285,57 @@ final class PhotoBackupEngine {
             return
         }
 
-        let total = due.count
-        status = .uploading(done: 0, total: total)
+        await pumpUploads(client: client)
+        lastRun = Date()
+        status = .idle
+        saveState()
+    }
+
+    /// Hand the next few due jobs to the background session.
+    ///
+    /// Staging copies a file and writing the multipart envelope copies it
+    /// again, so a pass that staged the whole queue could hold every photo on
+    /// the device twice. Only a few jobs are in flight at once; a completion
+    /// starts the next one.
+    private func pumpUploads(client: MNGAPIClient) async {
+        guard settings.isEnabled, !isPumping else { return }
+        let slots = Self.maximumInFlight - inFlightJobs
+        guard slots > 0 else { return }
+        let due = queue.filter { job in
+            guard job.taskIDs.isEmpty else { return false }
+            guard let next = job.nextAttempt else { return true }
+            return next <= Date()
+        }
+        let batch = Array(due.prefix(slots))
+        guard !batch.isEmpty else { return }
+
+        isPumping = true
+        defer { isPumping = false }
         var done = 0
-        for job in due {
+        for job in batch {
+            guard settings.isEnabled else { return }
             await upload(job: job, client: client)
             done += 1
-            status = .uploading(done: done, total: total)
+            status = .uploading(done: done, total: batch.count)
         }
         lastRun = Date()
         status = .idle
         saveState()
+    }
+
+    /// The jobs whose files the system is transferring right now.
+    private var inFlightJobs: Int {
+        queue.reduce(0) { $0 + ($1.taskIDs.isEmpty ? 0 : 1) }
+    }
+
+    /// Start the next transfers after one of the in-flight jobs settled.
+    private func pumpIfPossible() {
+        guard settings.isEnabled, !isPumping, inFlightJobs < Self.maximumInFlight
+        else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let client = await self.resolveClient() else { return }
+            await self.pumpUploads(client: client)
+        }
     }
 
     /// Drop the task ids of the transfers the system does not run any more.
@@ -278,13 +345,23 @@ final class PhotoBackupEngine {
     /// the task description does, so the running tasks are matched by it.
     private func reconcileRunningTasks() async {
         let running = await BackgroundUploadSession.shared.runningJobIDs()
-        guard !running.isEmpty else { return }
+        var changed = false
         for index in queue.indices where !queue[index].taskIDs.isEmpty {
             if !running.contains(queue[index].id) {
                 queue[index].taskIDs.removeAll()
+                // The system is no longer reading the body of this attempt;
+                // the next attempt stages a fresh one. Keeping it would leave
+                // a copy of every photo a killed run had started.
+                for url in queue[index].scratch ?? [] {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                queue[index].scratch = []
+                changed = true
             }
         }
-        saveState()
+        if changed {
+            saveState()
+        }
     }
 
     /// The photos that are newer than the last scan.
@@ -441,13 +518,13 @@ final class PhotoBackupEngine {
         return directory
     }
 
-    static func purgeStaging() {
+    static func purgeStaging(keeping: Set<URL> = []) {
         let directory = stagingDirectory
         let contents = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil
         )
-        for url in contents ?? [] {
+        for url in contents ?? [] where !keeping.contains(url.standardizedFileURL) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -472,11 +549,18 @@ final class PhotoBackupEngine {
         resource: PHAssetResource,
         to url: URL
     ) async -> URL? {
+        // "Optimize iPhone Storage" keeps the original in iCloud. Without
+        // network access the resource manager refuses to write such an asset,
+        // which surfaced as "không đọc được ảnh trên máy" even though the
+        // photo is fine. Allowing the download makes the backup work for a
+        // library that is not fully on the device.
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
         await withCheckedContinuation { continuation in
             PHAssetResourceManager.default().writeData(
                 for: resource,
                 toFile: url,
-                options: nil
+                options: options
             ) { error in
                 if error != nil {
                     try? FileManager.default.removeItem(at: url)
@@ -524,12 +608,17 @@ final class PhotoBackupEngine {
             return
         }
 
+        // The bodies are all prepared before the first transfer starts, so
+        // the queue knows every part when the first completion arrives. A
+        // completion of the first half of a Live Photo must not decide that
+        // the job is done while the second half is still being prepared.
+        //
         // The scratch files are remembered before the first transfer starts,
-        // so they are removed even when the second one fails.
-        var scratch = staged.map(\.url)
-        stagedFiles[job.id] = scratch
-        for file in staged {
-            do {
+        // so they are removed even when a later part fails.
+        var owned = staged.map(\.url)
+        var preparedParts: [(request: URLRequest, bodyFile: URL)] = []
+        do {
+            for file in staged {
                 // The capture date travels with the upload: a phone names its
                 // photos `IMG_1234.HEIC`, so the name carries no date and the
                 // server would file the photo under the time of the upload.
@@ -539,28 +628,42 @@ final class PhotoBackupEngine {
                     mime: file.mime,
                     takenAt: takenAt
                 )
-                scratch.append(prepared.bodyFile)
-                stagedFiles[job.id] = scratch
-                BackgroundUploadSession.shared.enqueue(
-                    jobID: job.id,
-                    request: prepared.request,
-                    bodyFile: prepared.bodyFile
-                ) { [weak self] taskID in
-                    self?.addTaskID(taskID, for: job.id)
-                }            } catch {
-                // The part that was already handed to the session is still
-                // being read, so its file must not be removed here. The
-                // files of the job are removed when the job leaves the
-                // queue, and the next attempt replaces them.
-                recordFailure(job, reason: Strings.backupFailedPrepare)
-                return
+                // The multipart body carries the bytes now. Dropping the
+                // staged copy keeps a queued backup at one copy per file
+                // instead of two, which is what filled the device.
+                try? FileManager.default.removeItem(at: file.url)
+                owned.removeAll {
+                    $0.standardizedFileURL == file.url.standardizedFileURL
+                }
+                owned.append(prepared.bodyFile)
+                preparedParts.append((prepared.request, prepared.bodyFile))
+            }
+        } catch {
+            // Nothing was handed to the session, so every scratch file of
+            // this attempt can go. The next attempt stages a fresh copy.
+            owned.forEach { try? FileManager.default.removeItem(at: $0) }
+            recordFailure(job, reason: Strings.backupFailedPrepare)
+            return
+        }
+
+        stagedFiles[job.id] = preparedParts.map(\.bodyFile)
+        for part in preparedParts {
+            BackgroundUploadSession.shared.enqueue(
+                jobID: job.id,
+                request: part.request,
+                bodyFile: part.bodyFile
+            ) { [weak self] taskID in
+                self?.addTaskID(taskID, bodyFile: part.bodyFile, for: job.id)
             }
         }
     }
 
-    private func addTaskID(_ taskID: Int, for jobID: UUID) {
+    private func addTaskID(_ taskID: Int, bodyFile: URL, for jobID: UUID) {
         guard let index = queue.firstIndex(where: { $0.id == jobID }) else { return }
         queue[index].taskIDs.insert(taskID)
+        var scratch = queue[index].scratch ?? []
+        scratch.append(bodyFile)
+        queue[index].scratch = scratch
         saveState()
     }
 
@@ -594,14 +697,20 @@ final class PhotoBackupEngine {
     }
 
     private func removeFromQueue(_ id: UUID) {
-        queue.removeAll { $0.id == id }
         removeStagedFiles(id)
+        queue.removeAll { $0.id == id }
     }
 
     /// Remove the scratch files of a job.
+    ///
+    /// The multipart bodies are also in `Job.scratch`, because a relaunch
+    /// has no in-memory list but still has to be able to delete them.
     private func removeStagedFiles(_ id: UUID) {
         stagedFiles[id]?.forEach { try? FileManager.default.removeItem(at: $0) }
         stagedFiles[id] = nil
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue[index].scratch?.forEach { try? FileManager.default.removeItem(at: $0) }
+        queue[index].scratch = []
     }
 
     // MARK: - Completion
@@ -614,6 +723,12 @@ final class PhotoBackupEngine {
         guard let index = queue.firstIndex(where: { $0.id == jobID }) else { return }
         // A completion of a task this job does not know any more is stale.
         guard queue[index].taskIDs.remove(taskID) != nil else { return }
+        if queue[index].taskIDs.isEmpty {
+            // The system is done with the body of this attempt. The next
+            // attempt stages a fresh one, so keeping it would leave a copy
+            // of the photo on the device while the job waits for a retry.
+            removeStagedFiles(jobID)
+        }
         if succeeded {
             // The job is only done when every part of it arrived; a Live Photo
             // is two files.
@@ -627,6 +742,7 @@ final class PhotoBackupEngine {
                 status = .idle
             }
             saveState()
+            pumpIfPossible()
             return
         }
         queue[index].attempts += 1
@@ -653,6 +769,7 @@ final class PhotoBackupEngine {
         }
         status = .failed(lastError ?? Strings.backupFailed(reason))
         saveState()
+        pumpIfPossible()
     }
 
     // MARK: - Persistence
