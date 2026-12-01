@@ -109,6 +109,7 @@ final class Diagnostics: @unchecked Sendable {
 
     /// Start the recorder. Safe to call more than once; only the first call
     /// installs the observers and the watchdog.
+    @MainActor
     func start() {
         lock.lock()
         if started {
@@ -548,6 +549,7 @@ final class Diagnostics: @unchecked Sendable {
         Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
     }
 
+    @MainActor
     private static func launchDeviceSummary() -> String {
         "\(UIDevice.current.model) \(UIDevice.current.systemName) "
             + "\(UIDevice.current.systemVersion) \(hardwareModel())"
