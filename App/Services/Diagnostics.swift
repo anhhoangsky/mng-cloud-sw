@@ -100,6 +100,7 @@ final class Diagnostics: @unchecked Sendable {
     private var lastMainTick = CFAbsoluteTimeGetCurrent()
     private var hangStartedAt: CFAbsoluteTime?
     private var lastHangLog: CFAbsoluteTime = 0
+    private var lastMemoryLog: CFAbsoluteTime = 0
     private var watchdog: DispatchSourceTimer?
     private var metricKitCollector: AnyObject?
 
@@ -245,6 +246,16 @@ final class Diagnostics: @unchecked Sendable {
         lock.unlock()
 
         guard isActive else { return }
+        // One memory line a minute makes a slow leak visible in the report
+        // without filling the log. A freeze caused by memory pressure then
+        // has a history, not just the number at the moment of the stall.
+        lock.lock()
+        let shouldLogMemory = now - lastMemoryLog >= 60
+        if shouldLogMemory { lastMemoryLog = now }
+        lock.unlock()
+        if shouldLogMemory {
+            record("memory resident=\(Self.residentMemory())")
+        }
         if stalledFor > 2 {
             if !alreadyStalled {
                 lock.lock()
