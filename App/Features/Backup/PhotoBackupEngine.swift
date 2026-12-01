@@ -556,19 +556,24 @@ final class PhotoBackupEngine {
         // library that is not fully on the device.
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
-        await withCheckedContinuation { continuation in
+        // The continuation type is spelled out: with a concrete `options`
+        // value the compiler could no longer infer it from the two
+        // `resume(returning:)` calls, and reported "generic parameter 'T'
+        // could not be inferred" instead of a useful message.
+        return await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
             PHAssetResourceManager.default().writeData(
                 for: resource,
                 toFile: url,
-                options: options
-            ) { error in
-                if error != nil {
-                    try? FileManager.default.removeItem(at: url)
-                    continuation.resume(returning: nil)
-                    return
+                options: options,
+                completionHandler: { error in
+                    if error != nil {
+                        try? FileManager.default.removeItem(at: url)
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: url)
                 }
-                continuation.resume(returning: url)
-            }
+            )
         }
     }
 
