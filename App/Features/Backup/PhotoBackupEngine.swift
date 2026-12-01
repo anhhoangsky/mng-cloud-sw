@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import ImageIO
 import MNGKit
 import Observation
 import Photos
@@ -503,16 +505,59 @@ final class PhotoBackupEngine {
             let fileName = isCompanion
                 ? "\(MNGNames.stem(of: job.name)).mov"
                 : job.name
-            staged.append(
-                StagedFile(
-                    name: fileName,
-                    mime: Self.mime(for: fileName, isVideo: isCompanion),
-                    url: target,
-                    size: Self.fileSize(of: target)
-                )
+            let file = StagedFile(
+                name: fileName,
+                mime: Self.mime(for: fileName, isVideo: isCompanion),
+                url: target,
+                size: Self.fileSize(of: target)
             )
+            // An asset that is still in iCloud can be written out as a
+            // shorter file without an error. Uploading it would put a photo
+            // in the library that no viewer can open, because the multipart
+            // length matches the truncated export: the server has no way to
+            // tell the difference. Open the file here instead and let the
+            // next attempt ask Photos again.
+            guard await Self.isReadable(file) else {
+                try? FileManager.default.removeItem(at: target)
+                continue
+            }
+            staged.append(file)
         }
         return staged
+    }
+
+    /// Whether the file Photos exported can actually be opened.
+    private static func isReadable(_ file: StagedFile) async -> Bool {
+        // A RAW negative is a valid photo even when ImageIO cannot decode it
+        // without a RAW filter; do not reject those.
+        let raw = ["dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"]
+        if raw.contains(file.url.pathExtension.lowercased()) {
+            return true
+        }
+        if file.mime.hasPrefix("video/") {
+            let asset = AVURLAsset(url: file.url)
+            guard let playable = try? await asset.load(.isPlayable), playable,
+                  let duration = try? await asset.load(.duration),
+                  duration.isNumeric, duration.seconds > 0,
+                  let tracks = try? await asset.loadTracks(withMediaType: .video),
+                  !tracks.isEmpty
+            else {
+                return false
+            }
+            return true
+        }
+        let url = file.url
+        return await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  CGImageSourceGetCount(source) > 0
+            else {
+                return false
+            }
+            // `CreateThumbnail` may succeed from a header alone; decoding the
+            // whole primary image is what makes a truncated file fail.
+            let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            return CGImageSourceCreateImageAtIndex(source, 0, options) != nil
+        }.value
     }
 
     /// The staging directory.
