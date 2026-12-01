@@ -79,7 +79,7 @@ final class DuplicatesModel {
     func toggle(_ id: Int64) {
         guard !isDeleting else { return }
         notice = nil
-        if !selection.remove(id) {
+        if selection.remove(id) == nil {
             selection.insert(id)
         }
     }
