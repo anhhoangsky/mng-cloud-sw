@@ -7,6 +7,7 @@ import UIKit
 /// It shows what will be sent, then uploads one report to the signed-in
 /// owner's account. The report is built on the device; the only network call
 /// is the authenticated `POST /api/v1/diagnostics`.
+@MainActor
 struct DiagnosticsView: View {
     let model: ShellModel
 

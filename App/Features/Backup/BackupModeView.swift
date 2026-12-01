@@ -8,6 +8,7 @@ import UIKit
 /// only needs the screen to stay on. This screen turns the brightness down to
 /// the minimum, disables the idle timer and shows a single line of progress.
 /// Touching anywhere closes it and restores the previous brightness.
+@MainActor
 struct BackupModeView: View {
     let engine: PhotoBackupEngine
 
