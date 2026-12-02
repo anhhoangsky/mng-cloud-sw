@@ -38,6 +38,10 @@ struct BackupSettingsSection: View {
 
                     divider
 
+                    performanceRow
+
+                    divider
+
                     runRow
 
                     divider
@@ -197,6 +201,55 @@ struct BackupSettingsSection: View {
             ))
             .labelsHidden()
             .tint(Palette.accent)
+        }
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+    }
+
+    private var performanceRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speedometer")
+                .font(Font.mng(15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 29)
+                .background(
+                    Palette.text3,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Strings.backupPerformance)
+                    .font(Font.mng(15, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                Text(engine.performance.detail)
+                    .font(Font.mng(12))
+                    .foregroundStyle(Palette.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            Menu {
+                ForEach(PhotoBackupEngine.Performance.allCases) { mode in
+                    Button {
+                        engine.setPerformance(mode)
+                    } label: {
+                        if mode == engine.performance {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(engine.performance.title)
+                        .font(Font.mng(13, weight: .semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(Font.mng(9, weight: .semibold))
+                }
+                .foregroundStyle(Palette.accent)
+            }
         }
         .frame(minHeight: 52)
         .contentShape(Rectangle())

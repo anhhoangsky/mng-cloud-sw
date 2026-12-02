@@ -57,38 +57,115 @@ final class PhotoBackupEngine {
         var scratch: [URL]?
     }
 
+    /// How aggressively the backup may use the device.
+    ///
+    /// The limits used to be constants tuned for the oldest phone in use. A
+    /// newer phone can stage more photos at once and keep a larger thumbnail
+    /// cache without making the rest of the system struggle, so the person
+    /// can pick a mode or let the app follow the installed RAM.
+    enum Performance: String, Codable, CaseIterable, Identifiable {
+        case auto
+        case economy
+        case balanced
+        case performance
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .auto: return Strings.backupPerformanceAuto
+            case .economy: return Strings.backupPerformanceEconomy
+            case .balanced: return Strings.backupPerformanceBalanced
+            case .performance: return Strings.backupPerformanceHigh
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .auto: return Strings.backupPerformanceAutoBody
+            case .economy: return Strings.backupPerformanceEconomyBody
+            case .balanced: return Strings.backupPerformanceBalancedBody
+            case .performance: return Strings.backupPerformanceHighBody
+            }
+        }
+    }
+
+    /// The limits one performance mode applies.
+    private struct PerformanceProfile {
+        let inFlight: Int
+        let memoryCeilingMB: Int
+        let thumbnailCount: Int
+        let thumbnailCostMB: Int
+    }
+
     /// What the user can change.
     struct Settings: Codable, Equatable {
         var isEnabled = false
         /// Only back up on Wi-Fi.
         var wifiOnly = true
         var includeVideos = true
+        /// How many files are staged at once and how much memory the backup
+        /// may use. `.auto` follows the amount of RAM in the device.
+        var performance: Performance = .auto
 
         static let storageKey = "mng.backup.settings.v1"
+
+        init() {}
+
+        private enum CodingKeys: String, CodingKey {
+            case isEnabled, wifiOnly, includeVideos, performance
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            // Every key is optional so an install that predates this setting
+            // keeps its backup enabled instead of falling back to defaults.
+            isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+            wifiOnly = try container.decodeIfPresent(Bool.self, forKey: .wifiOnly) ?? true
+            includeVideos = try container.decodeIfPresent(Bool.self, forKey: .includeVideos) ?? true
+            performance = (try? container.decodeIfPresent(Performance.self, forKey: .performance)) ?? .auto
+        }
     }
 
     /// How many times a job is tried before it is given up on.
     private static let maximumAttempts = 5
 
-    /// How many jobs may be staged and in flight at once.
-    ///
-    /// Staging copies the photo and the multipart envelope copies it again,
-    /// so a pass that staged the whole queue could hold every photo on the
-    /// device twice. A completion starts the next job, keeping the queue
-    /// moving without ever owning the library.
-    ///
-    /// Two rather than four: the export of one photo can briefly double the
-    /// process footprint, and the phone this runs on is a 4 GB model that is
-    /// often already under memory pressure from Photos and iCloud.
-    private static let maximumInFlight = 2
+    private static let lowProfile = PerformanceProfile(
+        inFlight: 1,
+        memoryCeilingMB: 300,
+        thumbnailCount: 200,
+        thumbnailCostMB: 32
+    )
+    private static let mediumProfile = PerformanceProfile(
+        inFlight: 2,
+        memoryCeilingMB: 450,
+        thumbnailCount: 400,
+        thumbnailCostMB: 64
+    )
+    private static let highProfile = PerformanceProfile(
+        inFlight: 4,
+        memoryCeilingMB: 700,
+        thumbnailCount: 800,
+        thumbnailCostMB: 128
+    )
 
-    /// Stop staging when the process is already this large.
+    /// The limits of the selected mode.
     ///
-    /// A video downloaded from iCloud can make the footprint jump by more
-    /// than a hundred megabytes inside one call; once the process is this
-    /// big, the next job waits instead of pushing an old phone over its
-    /// memory limit.
-    private static let memoryCeilingMB = 350
+    /// `.auto` uses the amount of RAM: a 4 GB phone gets the medium profile,
+    /// a 6 GB or larger phone can afford the high one. The setting can still
+    /// be changed by hand, because the rest of the system matters too.
+    private var activeProfile: PerformanceProfile {
+        switch settings.performance {
+        case .economy: return Self.lowProfile
+        case .balanced: return Self.mediumProfile
+        case .performance: return Self.highProfile
+        case .auto:
+            let ram = ProcessInfo.processInfo.physicalMemory
+            if ram >= 6 * 1024 * 1024 * 1024 { return Self.highProfile }
+            if ram >= 4 * 1024 * 1024 * 1024 { return Self.mediumProfile }
+            return Self.lowProfile
+        }
+    }
 
     static let shared = PhotoBackupEngine()
 
@@ -162,6 +239,7 @@ final class PhotoBackupEngine {
         Self.purgeStaging(keeping: referenced)
         MNGAPIClient.purgeUploadScratch(keeping: referenced)
         observePressure()
+        applyPerformance()
     }
 
     /// Stop staging new files when iOS is short of memory or the phone is
@@ -212,7 +290,7 @@ final class PhotoBackupEngine {
         if let until = memoryPressureUntil, until > Date() {
             return "memory"
         }
-        if Diagnostics.memoryFootprintMB() >= Self.memoryCeilingMB {
+        if Diagnostics.memoryFootprintMB() >= activeProfile.memoryCeilingMB {
             return "footprint"
         }
         if isThermallyThrottled {
@@ -250,7 +328,9 @@ final class PhotoBackupEngine {
         resumeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.pumpIfPossible()
+            // Run the scan again, not only the uploader: a run that was
+            // paused before it scanned must still fill the queue.
+            await self?.run()
         }
     }
 
@@ -259,6 +339,7 @@ final class PhotoBackupEngine {
     var isEnabled: Bool { settings.isEnabled }
     var wifiOnly: Bool { settings.wifiOnly }
     var includeVideos: Bool { settings.includeVideos }
+    var performance: Performance { settings.performance }
     var pendingCount: Int { queue.count }
 
     func setEnabled(_ value: Bool) {
@@ -282,6 +363,30 @@ final class PhotoBackupEngine {
     func setIncludeVideos(_ value: Bool) {
         settings.includeVideos = value
         saveSettings()
+    }
+
+    func setPerformance(_ value: Performance) {
+        guard settings.performance != value else { return }
+        settings.performance = value
+        saveSettings()
+        applyPerformance()
+        Diagnostics.shared.record(
+            "backup performance=\(value.rawValue) "
+                + "inFlight=\(activeProfile.inFlight) "
+                + "ceiling=\(activeProfile.memoryCeilingMB)MB"
+        )
+        // A stronger mode can start the next files immediately; a slower one
+        // simply lets the running transfers finish.
+        pumpIfPossible()
+    }
+
+    /// Apply the thumbnail-cache part of the performance profile.
+    private func applyPerformance() {
+        let profile = activeProfile
+        ThumbCache.shared.applyLimits(
+            count: profile.thumbnailCount,
+            costMB: profile.thumbnailCostMB
+        )
     }
 
     // MARK: - Library changes
@@ -388,18 +493,18 @@ final class PhotoBackupEngine {
 
     private func performRun(client: MNGAPIClient) async {
         Diagnostics.shared.record(
-            "backup run start queue=\(queue.count) inFlight=\(inFlightJobs)"
+            "backup run start queue=\(queue.count) inFlight=\(inFlightJobs) "
+                + "profile=\(settings.performance.rawValue) "
+                + "inFlightLimit=\(activeProfile.inFlight) "
+                + "ceiling=\(activeProfile.memoryCeilingMB)MB"
         )
-        // Launching the app must not start decoding photos while iOS is
-        // already short of memory or the phone is hot. A retry runs when the
-        // pressure clears.
-        if let reason = pauseReason() {
-            Diagnostics.shared.record("backup run paused reason=\(reason)")
-            status = .idle
-            scheduleResume(after: 60)
-            return
-        }
         status = .scanning
+        // The scan is metadata-only and always runs, even when the phone is
+        // short of memory or hot: the person still has to see how many files
+        // are waiting, and an empty queue must not look like "nothing to back
+        // up". Only staging decodes a photo, so the pause starts at
+        // `pumpUploads`.
+
         // A task the system no longer knows about must not block the queue.
         //
         // This is a launch-time check, not a check of every run: the
@@ -419,11 +524,14 @@ final class PhotoBackupEngine {
             try? await Task.sleep(for: .seconds(5))
             await reconcileRunningTasks()
         }
+        let scanSince = scannedUntil
         let discovered = discover()
         merge(discovered)
         pruneHandled()
+        let sinceText = scanSince.map { String(Int($0.timeIntervalSince1970)) } ?? "all"
         Diagnostics.shared.record(
-            "backup scan discovered=\(discovered.count) queue=\(queue.count)"
+            "backup scan discovered=\(discovered.count) queue=\(queue.count) "
+                + "since=\(sinceText) handled=\(handled.count)"
         )
 
         let due = queue.filter { job in
@@ -459,7 +567,7 @@ final class PhotoBackupEngine {
             scheduleResume(after: 60)
             return
         }
-        let slots = Self.maximumInFlight - inFlightJobs
+        let slots = activeProfile.inFlight - inFlightJobs
         guard slots > 0 else { return }
         let due = queue.filter { job in
             guard job.taskIDs.isEmpty else { return false }
@@ -498,7 +606,7 @@ final class PhotoBackupEngine {
 
     /// Start the next transfers after one of the in-flight jobs settled.
     private func pumpIfPossible() {
-        guard settings.isEnabled, !isPumping, inFlightJobs < Self.maximumInFlight,
+        guard settings.isEnabled, !isPumping, inFlightJobs < activeProfile.inFlight,
               pauseReason() == nil
         else { return }
         Task { @MainActor [weak self] in

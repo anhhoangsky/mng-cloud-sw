@@ -144,6 +144,15 @@ enum Strings {
     static let backupModeHint = "Chạm vào màn hình để thoát."
     static let backupModeDone = "Đã sao lưu xong."
     static let backupModeExit = "Thoát chế độ màn hình sao lưu"
+    static let backupPerformance = "Mức tối ưu"
+    static let backupPerformanceAuto = "Tự động"
+    static let backupPerformanceEconomy = "Tiết kiệm"
+    static let backupPerformanceBalanced = "Cân bằng"
+    static let backupPerformanceHigh = "Hiệu năng"
+    static let backupPerformanceAutoBody = "Tự chọn theo dung lượng RAM của máy."
+    static let backupPerformanceEconomyBody = "Một ảnh mỗi lần, dùng ít bộ nhớ."
+    static let backupPerformanceBalancedBody = "Hai ảnh mỗi lần."
+    static let backupPerformanceHighBody = "Bốn ảnh mỗi lần, cho máy mạnh."
 
     static func backupPending(_ count: Int) -> String {
         "\(count) mục đang chờ"

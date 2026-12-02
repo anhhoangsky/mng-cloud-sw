@@ -51,6 +51,14 @@ final class ThumbCache {
         }
     }
 
+    /// Change the cache limits when the person picks a different backup
+    /// performance mode. The cache is only a convenience, so resizing it does
+    /// not disturb any in-flight request.
+    func applyLimits(count: Int, costMB: Int) {
+        images.countLimit = count
+        images.totalCostLimit = costMB * 1024 * 1024
+    }
+
     /// Synchronous probe for a bitmap that is already decoded. The viewer
     /// uses it to put a real frame on screen before the async preview lands.
     func cachedImage(for path: String) -> UIImage? {
