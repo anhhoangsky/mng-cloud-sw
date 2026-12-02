@@ -78,6 +78,14 @@ final class PhotoBackupEngine {
     /// moving without ever owning the library.
     private static let maximumInFlight = 4
 
+    /// Stop staging when the process is already this large.
+    ///
+    /// A video downloaded from iCloud can make the footprint jump by more
+    /// than a hundred megabytes inside one call; once the process is this
+    /// big, the next job waits instead of pushing an old phone over its
+    /// memory limit.
+    private static let memoryCeilingMB = 350
+
     static let shared = PhotoBackupEngine()
 
     // MARK: - State
@@ -199,6 +207,9 @@ final class PhotoBackupEngine {
     private func pauseReason() -> String? {
         if let until = memoryPressureUntil, until > Date() {
             return "memory"
+        }
+        if Diagnostics.memoryFootprintMB() >= Self.memoryCeilingMB {
+            return "footprint"
         }
         if isThermallyThrottled {
             return "thermal"
@@ -654,6 +665,10 @@ final class PhotoBackupEngine {
             }
             staged.append(file)
         }
+        Diagnostics.shared.record(
+            "backup staged name=\(job.name) files=\(staged.count) "
+                + "footprint=\(Diagnostics.memoryFootprintMB())MB"
+        )
         return staged
     }
 
@@ -876,6 +891,10 @@ final class PhotoBackupEngine {
         }
 
         stagedFiles[job.id] = preparedParts.map(\.bodyFile)
+        Diagnostics.shared.record(
+            "backup prepared name=\(job.name) parts=\(preparedParts.count) "
+                + "footprint=\(Diagnostics.memoryFootprintMB())MB"
+        )
         // The state has to reference the bodies before the session starts
         // reading them. If the app is killed between the enqueue and the
         // bookkeeping, the launch purge works from this list; a body that is

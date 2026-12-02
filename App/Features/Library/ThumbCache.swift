@@ -26,14 +26,29 @@ final class ThumbCache {
     /// over a row of older photos cannot fire the same 404s on every pass.
     private var cooldownUntil: [String: TimeInterval] = [:]
     private let cooldown: TimeInterval = 25
+    private var memoryObserver: NSObjectProtocol?
 
     private init() {
         // A photo of the grid is a small bitmap, but there are hundreds of
         // them: a scroll back and forth used to download the same tile
         // again, because the cache held only a hundred of them.
+        //
+        // The old limit was 192 MB, which is most of what this app may hold
+        // on an iPhone that is already short of memory. The cache is only a
+        // convenience; a smaller one is decoded again instead of pushing the
+        // phone into a memory warning.
         images.name = "mng.thumbnails"
-        images.countLimit = 1200
-        images.totalCostLimit = 192 * 1024 * 1024
+        images.countLimit = 400
+        images.totalCostLimit = 64 * 1024 * 1024
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.clear()
+            }
+        }
     }
 
     /// Synchronous probe for a bitmap that is already decoded. The viewer

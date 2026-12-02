@@ -121,12 +121,25 @@ final class Diagnostics: @unchecked Sendable {
         lock.unlock()
 
         Self.ensureDirectories()
+        // Read what the previous process left before this one overwrites it.
+        // An app that was killed while it was active did not go to the
+        // background first; that is the difference between a crash and the
+        // system suspending it.
+        Self.recordPreviousSession()
+        Self.writeSessionState("active")
         // Battery monitoring is off by default. The report uses the level, and
         // the system only fills it in when monitoring is enabled.
         UIDevice.current.isBatteryMonitoringEnabled = true
         record(
             "app launch version=\(Self.appVersion) build=\(Self.appBuild) "
                 + "device=\(Self.launchDeviceSummary())"
+        )
+        let disk = Self.diskSpace()
+        record(
+            "launch state disk_free=\(disk.free) disk_total=\(disk.total) "
+                + "thermal=\(Self.thermalStateName) "
+                + "low_power=\(ProcessInfo.processInfo.isLowPowerModeEnabled) "
+                + "\(Self.memorySummary())"
         )
         installObservers()
         startWatchdog()
@@ -185,7 +198,7 @@ final class Diagnostics: @unchecked Sendable {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.record("memory warning resident=\(Self.residentMemory())")
+            self?.record("memory warning \(Self.memorySummary())")
         }
         center.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
@@ -214,6 +227,7 @@ final class Diagnostics: @unchecked Sendable {
         hangStartedAt = nil
         lastHangLog = 0
         lock.unlock()
+        Self.writeSessionState(value ? "active" : "background")
         record(value ? "app active" : "app background")
     }
 
@@ -254,16 +268,22 @@ final class Diagnostics: @unchecked Sendable {
         if shouldLogMemory { lastMemoryLog = now }
         lock.unlock()
         if shouldLogMemory {
-            record("memory resident=\(Self.residentMemory())")
+            // A heartbeat every minute: the next launch can tell how long
+            // before the kill the process was still alive.
+            Self.writeSessionState(active ? "active" : "background")
+            record("memory \(Self.memorySummary())")
         }
         if stalledFor > 2 {
             if !alreadyStalled {
                 lock.lock()
-                hangStartedAt = now
+                // `lastMainTick` is the last moment the main thread was
+                // known to answer, so the recovery line reports the real
+                // length of the stall instead of the time since detection.
+                hangStartedAt = lastMainTick
                 lastHangLog = now
                 lock.unlock()
                 record(
-                    "main thread stalled >2s resident=\(Self.residentMemory())"
+                    "main thread stalled >2s \(Self.memorySummary())"
                 )
             } else {
                 lock.lock()
@@ -273,7 +293,7 @@ final class Diagnostics: @unchecked Sendable {
                 if shouldLog {
                     record(
                         "main thread still stalled \(Int(stalledFor))s "
-                            + "resident=\(Self.residentMemory())"
+                            + "\(Self.memorySummary())"
                     )
                 }
             }
@@ -619,6 +639,70 @@ final class Diagnostics: @unchecked Sendable {
             }
         }
         return result == KERN_SUCCESS ? info.resident_size : 0
+    }
+
+    /// The number iOS uses when it decides that the app is too large.
+    ///
+    /// `resident_size` only counts pages that are currently in RAM, so a
+    /// process can look small while its footprint (compressed pages, I/O
+    /// buffers, GPU memory) is what triggers the memory warnings. The
+    /// jetsam limit is enforced on `phys_footprint`.
+    static func memoryFootprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(
+                to: integer_t.self,
+                capacity: Int(count)
+            ) { rebound in
+                task_info(
+                    mach_task_self_,
+                    task_flavor_t(TASK_VM_INFO),
+                    rebound,
+                    &count
+                )
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
+    /// Footprint in megabytes, for the backup log.
+    static func memoryFootprintMB() -> Int {
+        Int(memoryFootprint() / 1_048_576)
+    }
+
+    private static func memorySummary() -> String {
+        "footprint=\(memoryFootprint()) resident=\(residentMemory())"
+    }
+
+    // MARK: - Previous session
+
+    private static var sessionStateURL: URL {
+        baseDirectory.appendingPathComponent("session.state")
+    }
+
+    /// Remember whether the process is in the foreground.
+    ///
+    /// The file is read at the next launch: a process that died while it was
+    /// still "active" did not go through `didEnterBackground`, which points
+    /// at a crash or at the system killing it instead of a normal exit.
+    private static func writeSessionState(_ state: String) {
+        let line = "\(state) \(Date().timeIntervalSince1970)\n"
+        try? Data(line.utf8).write(to: sessionStateURL, options: .atomic)
+    }
+
+    private static func recordPreviousSession() {
+        guard let data = try? Data(contentsOf: sessionStateURL),
+              let text = String(data: data, encoding: .utf8)
+        else { return }
+        let parts = text.split(separator: " ")
+        guard parts.count >= 2, let stamp = Double(parts[1]) else { return }
+        let age = Int(Date().timeIntervalSince1970 - stamp)
+        Diagnostics.shared.record(
+            "previous session state=\(parts[0]) age=\(age)s"
+        )
     }
 
     private static func diskSpace() -> (free: Int64, total: Int64) {
