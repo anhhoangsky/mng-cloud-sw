@@ -115,6 +115,14 @@ final class PhotoBackupEngine {
     /// staging copies only live here, because a relaunch never reads them.
     private var stagedFiles: [UUID: [URL]] = [:]
 
+    /// A memory warning pauses new staging: decoding a photo while the
+    /// system is already short of memory is what turns a warning into a
+    /// freeze.
+    private var memoryPressureUntil: Date?
+    /// A retry scheduled for after the device cooled down or freed memory.
+    private var resumeTask: Task<Void, Never>?
+    private var pressureObservers: [NSObjectProtocol] = []
+
     /// The client is owned by the shell; without a session there is nothing to
     /// upload to.
     var client: MNGAPIClient?
@@ -141,6 +149,94 @@ final class PhotoBackupEngine {
         )
         Self.purgeStaging(keeping: referenced)
         MNGAPIClient.purgeUploadScratch(keeping: referenced)
+        observePressure()
+    }
+
+    /// Stop staging new files when iOS is short of memory or the phone is
+    /// hot. An iPhone 11 Pro Max asked to upload a large backlog can reach a
+    /// memory warning and a serious thermal state; continuing to decode
+    /// photos at that point is what freezes the app.
+    private func observePressure() {
+        let center = NotificationCenter.default
+        pressureObservers.append(
+            center.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.memoryPressureUntil = Date().addingTimeInterval(60)
+                    Diagnostics.shared.record("backup paused memory warning")
+                    self?.scheduleResume(after: 60)
+                }
+            }
+        )
+        pressureObservers.append(
+            center.addObserver(
+                forName: ProcessInfo.thermalStateDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.thermalStateChanged()
+                }
+            }
+        )
+    }
+
+    private func thermalStateChanged() {
+        let state = ProcessInfo.processInfo.thermalState
+        Diagnostics.shared.record("backup thermal=\(Self.thermalName(state))")
+        guard isThermallyThrottled else {
+            pumpIfPossible()
+            return
+        }
+        // Do not let a pending retry start while the phone is still hot.
+        resumeTask?.cancel()
+    }
+
+    /// Whether new files must not be staged right now.
+    private func pauseReason() -> String? {
+        if let until = memoryPressureUntil, until > Date() {
+            return "memory"
+        }
+        if isThermallyThrottled {
+            return "thermal"
+        }
+        return nil
+    }
+
+    private var isThermallyThrottled: Bool {
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious, .critical:
+            return true
+        case .nominal, .fair:
+            return false
+        @unknown default:
+            // A state this build does not know is treated like a hot one:
+            // skipping a backup round costs nothing, a frozen phone does.
+            return true
+        }
+    }
+
+    private static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private func scheduleResume(after seconds: TimeInterval) {
+        guard settings.isEnabled else { return }
+        resumeTask?.cancel()
+        resumeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.pumpIfPossible()
+        }
     }
 
     // MARK: - Settings
@@ -279,6 +375,15 @@ final class PhotoBackupEngine {
         Diagnostics.shared.record(
             "backup run start queue=\(queue.count) inFlight=\(inFlightJobs)"
         )
+        // Launching the app must not start decoding photos while iOS is
+        // already short of memory or the phone is hot. A retry runs when the
+        // pressure clears.
+        if let reason = pauseReason() {
+            Diagnostics.shared.record("backup run paused reason=\(reason)")
+            status = .idle
+            scheduleResume(after: 60)
+            return
+        }
         status = .scanning
         // A task the system no longer knows about must not block the queue.
         //
@@ -334,6 +439,11 @@ final class PhotoBackupEngine {
     /// starts the next one.
     private func pumpUploads(client: MNGAPIClient) async {
         guard settings.isEnabled, !isPumping else { return }
+        if let reason = pauseReason() {
+            Diagnostics.shared.record("backup pump paused reason=\(reason)")
+            scheduleResume(after: 60)
+            return
+        }
         let slots = Self.maximumInFlight - inFlightJobs
         guard slots > 0 else { return }
         let due = queue.filter { job in
@@ -352,6 +462,11 @@ final class PhotoBackupEngine {
         var done = 0
         for job in batch {
             guard settings.isEnabled else { return }
+            if let reason = pauseReason() {
+                Diagnostics.shared.record("backup pump stopped reason=\(reason)")
+                scheduleResume(after: 60)
+                return
+            }
             await upload(job: job, client: client)
             done += 1
             status = .uploading(done: done, total: batch.count)
@@ -368,7 +483,8 @@ final class PhotoBackupEngine {
 
     /// Start the next transfers after one of the in-flight jobs settled.
     private func pumpIfPossible() {
-        guard settings.isEnabled, !isPumping, inFlightJobs < Self.maximumInFlight
+        guard settings.isEnabled, !isPumping, inFlightJobs < Self.maximumInFlight,
+              pauseReason() == nil
         else { return }
         Task { @MainActor [weak self] in
             guard let self, let client = await self.resolveClient() else { return }
@@ -563,15 +679,42 @@ final class PhotoBackupEngine {
         }
         let url = file.url
         return await Task.detached(priority: .utility) {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  CGImageSourceGetCount(source) > 0
-            else {
-                return false
+            autoreleasepool {
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      CGImageSourceGetCount(source) > 0
+                else {
+                    return false
+                }
+                // A source that is still arriving, or that was cut short,
+                // reports an invalid status. Reject the clear failures
+                // before decoding; a header that is still being parsed is
+                // left to the decode below.
+                switch CGImageSourceGetStatus(source) {
+                case .statusUnexpectedEOF, .statusInvalidData, .statusUnknownType:
+                    return false
+                default:
+                    break
+                }
+                // Decode a downscaled copy, not the full bitmap. A panorama
+                // can be more than a hundred megabytes once decoded, and that
+                // spike pushed an iPhone 11 Pro Max into memory warnings and
+                // froze the main thread while the backup was running.
+                //
+                // `CreateThumbnailFromImageAlways` still reads the primary
+                // image data instead of the embedded thumbnail, so a file
+                // that was truncated during the iCloud export fails here.
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1024,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(
+                    source,
+                    0,
+                    options as CFDictionary
+                ) != nil
             }
-            // `CreateThumbnail` may succeed from a header alone; decoding the
-            // whole primary image is what makes a truncated file fail.
-            let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-            return CGImageSourceCreateImageAtIndex(source, 0, options) != nil
         }.value
     }
 
