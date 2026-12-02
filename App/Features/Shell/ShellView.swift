@@ -164,15 +164,19 @@ struct ShellView: View {
     private var content: some View {
         switch model.tab {
         case .library:
-            LibraryView(model: model)
+            // Each tab is type-erased. The shell lives at the root of the
+            // view tree, and a conditional that carries the full library,
+            // viewer and editor types is what AttributeGraph walked for
+            // seconds while the app was in the background.
+            AnyView(LibraryView(model: model))
         case .albums:
-            AlbumsView(model: model)
+            AnyView(AlbumsView(model: model))
         case .search:
-            SearchView(model: model)
+            AnyView(SearchView(model: model))
         case .settings:
-            SettingsView(model: model)
+            AnyView(SettingsView(model: model))
         case .vault:
-            VaultView(model: model)
+            AnyView(VaultView(model: model))
         }
     }
 

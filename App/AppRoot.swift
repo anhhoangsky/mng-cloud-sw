@@ -10,15 +10,21 @@ struct AppRootView: View {
         Group {
             switch store.phase {
             case .checking:
-                BootScreen(
-                    state: store.bootError.map(BootState.failed) ?? .loading
-                ) {
-                    Task { await store.retry() }
-                }
+                AnyView(
+                    BootScreen(
+                        state: store.bootError.map(BootState.failed) ?? .loading
+                    ) {
+                        Task { await store.retry() }
+                    }
+                )
             case .login:
-                LoginView(store: store)
+                // The branches are type-erased: the root view is built while
+                // the app is still launching, and a giant conditional type
+                // made AttributeGraph spend seconds computing its layout
+                // descriptor on a background wake.
+                AnyView(LoginView(store: store))
             case .ready:
-                ShellView(store: store)
+                AnyView(ShellView(store: store))
             }
         }
         .task {

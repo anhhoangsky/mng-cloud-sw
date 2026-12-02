@@ -137,9 +137,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // thing a freeze report needs.
         Diagnostics.shared.start()
         BackgroundTaskCoordinator.shared.register()
-        // Remove the temporary copies and backup scratch of a previous run
-        // before this one starts adding to them.
-        StorageCleanup.run()
+        // Tidy up only on a foreground launch. A background wake has ten
+        // seconds to update its scene; walking thousands of scratch files on
+        // the main thread spends that budget before the UI even appears. The
+        // next foreground launch does the cleanup instead.
+        if application.applicationState != .background {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                StorageCleanup.run()
+            }
+        } else {
+            Diagnostics.shared.record("background launch: cleanup skipped")
+        }
         return true
     }
 
