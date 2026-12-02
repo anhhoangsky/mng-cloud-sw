@@ -126,13 +126,19 @@ final class Diagnostics: @unchecked Sendable {
         // background first; that is the difference between a crash and the
         // system suspending it.
         Self.recordPreviousSession()
-        Self.writeSessionState("active")
+        // A background wake is not an app the person is looking at. Recording
+        // it as "active" would make the next launch report a crash after every
+        // background upload.
+        let launchedInBackground =
+            UIApplication.shared.applicationState == .background
+        Self.writeSessionState(launchedInBackground ? "background" : "active")
         // Battery monitoring is off by default. The report uses the level, and
         // the system only fills it in when monitoring is enabled.
         UIDevice.current.isBatteryMonitoringEnabled = true
         record(
             "app launch version=\(Self.appVersion) build=\(Self.appBuild) "
-                + "device=\(Self.launchDeviceSummary())"
+                + "device=\(Self.launchDeviceSummary()) "
+                + "launch=\(launchedInBackground ? "background" : "foreground")"
         )
         let disk = Self.diskSpace()
         record(

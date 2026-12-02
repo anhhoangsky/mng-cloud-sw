@@ -76,7 +76,11 @@ final class PhotoBackupEngine {
     /// so a pass that staged the whole queue could hold every photo on the
     /// device twice. A completion starts the next job, keeping the queue
     /// moving without ever owning the library.
-    private static let maximumInFlight = 4
+    ///
+    /// Two rather than four: the export of one photo can briefly double the
+    /// process footprint, and the phone this runs on is a 4 GB model that is
+    /// often already under memory pressure from Photos and iCloud.
+    private static let maximumInFlight = 2
 
     /// Stop staging when the process is already this large.
     ///
