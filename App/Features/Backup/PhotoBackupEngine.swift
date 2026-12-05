@@ -988,6 +988,10 @@ final class PhotoBackupEngine {
             Diagnostics.shared.record("backup already present name=\(job.name)")
             skipped += 1
             markHandled(job)
+            // The copies written for this attempt were never handed to the
+            // session, so they are not in `stagedFiles` yet. Remove them here
+            // instead of leaving one photo per skipped job on the device.
+            staged.forEach { try? FileManager.default.removeItem(at: $0.url) }
             removeStagedFiles(job.id)
             removeFromQueue(job.id)
             saveState()
