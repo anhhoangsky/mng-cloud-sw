@@ -293,13 +293,18 @@ public actor MNGAPIClient {
         takenAt: Int64 = 0
     ) async throws -> MediaUploadResponse {
         let boundary = "----MNGUpload\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        let body = try multipartBody(
-            boundary: boundary,
-            name: name,
-            fileURL: fileURL,
-            mime: mime,
-            takenAt: takenAt
-        )
+        // A video can be hundreds of megabytes. Copying it into the multipart
+        // body on the actor's executor (the main thread when the caller is the
+        // backup engine) froze the UI for seconds on an iPhone 11 Pro Max.
+        let body = try await Task.detached(priority: .utility) {
+            try Self.multipartBody(
+                boundary: boundary,
+                name: name,
+                fileURL: fileURL,
+                mime: mime,
+                takenAt: takenAt
+            )
+        }.value
         defer { try? FileManager.default.removeItem(at: body) }
 
         var request = try makeRequest(method: .post, path: "/v1/media/upload", csrf: true)
@@ -342,13 +347,17 @@ public actor MNGAPIClient {
         takenAt: Int64 = 0
     ) async throws -> MediaUploadRequest {
         let boundary = "----MNGUpload\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
-        let body = try multipartBody(
-            boundary: boundary,
-            name: name,
-            fileURL: fileURL,
-            mime: mime,
-            takenAt: takenAt
-        )
+        // The copy runs off the actor so a large video cannot block the main
+        // thread while its multipart body is written.
+        let body = try await Task.detached(priority: .utility) {
+            try Self.multipartBody(
+                boundary: boundary,
+                name: name,
+                fileURL: fileURL,
+                mime: mime,
+                takenAt: takenAt
+            )
+        }.value
         var request = try makeRequest(method: .post, path: "/v1/media/upload", csrf: true)
         request.setValue(
             "multipart/form-data; boundary=\(boundary)",
@@ -425,7 +434,7 @@ public actor MNGAPIClient {
     /// directory: a background upload may only read it minutes later, and the
     /// system is free to purge the temporary directory while the app is not
     /// running. The caller removes it once the transfer is done.
-    private func multipartBody(
+    private static func multipartBody(
         boundary: String,
         name: String,
         fileURL: URL,

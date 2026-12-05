@@ -172,6 +172,7 @@ enum Strings {
     static let backupFailedUnauthorized = "phiên đăng nhập đã hết hạn."
     static let backupFailedUnreadable = "không đọc được ảnh trên máy."
     static let backupFailedPrepare = "không tạo được yêu cầu tải lên."
+    static let backupFailedDiskLow = "dung lượng máy còn quá ít. Hãy xoá bớt dữ liệu rồi thử lại."
 
     static func backupLastRun(_ date: Date) -> String {
         let parts = Calendar.current.dateComponents([.day, .month, .year], from: date)

@@ -209,6 +209,10 @@ final class PhotoBackupEngine {
     /// system is already short of memory is what turns a warning into a
     /// freeze.
     private var memoryPressureUntil: Date?
+    /// A large copy is not started when the phone is almost out of space.
+    /// Filling the data volume while three copies of a video exist is what
+    /// turns a failed write into a frozen system.
+    private var diskPressureUntil: Date?
     /// A retry scheduled for after the device cooled down or freed memory.
     private var resumeTask: Task<Void, Never>?
     private var pressureObservers: [NSObjectProtocol] = []
@@ -249,6 +253,9 @@ final class PhotoBackupEngine {
     /// photos at that point is what freezes the app.
     private func observePressure() {
         let center = NotificationCenter.default
+        // The battery level is read by `pauseReason`. Enabling monitoring is
+        // cheap and the diagnostics report already reads the same value.
+        UIDevice.current.isBatteryMonitoringEnabled = true
         pressureObservers.append(
             center.addObserver(
                 forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -294,13 +301,36 @@ final class PhotoBackupEngine {
         if let until = memoryPressureUntil, until > Date() {
             return "memory"
         }
+        if let until = diskPressureUntil, until > Date() {
+            return "disk"
+        }
         if Diagnostics.memoryFootprintMB() >= activeProfile.memoryCeilingMB {
             return "footprint"
         }
         if isThermallyThrottled {
             return "thermal"
         }
+        // A worn battery can shut the phone down when a video export draws a
+        // lot of current. Photos are cheap; stopping the whole pump below 20%
+        // is the difference between a paused backup and a reboot.
+        if isBatteryLow {
+            return "battery"
+        }
+        // Writing the multipart body needs one more copy of the file. Leave
+        // room for the system itself and for the scratch file.
+        if Self.freeDiskBytes() < Self.minimumFreeDiskBytes {
+            return "disk"
+        }
         return nil
+    }
+
+    private var isBatteryLow: Bool {
+        let device = UIDevice.current
+        if !device.isBatteryMonitoringEnabled {
+            device.isBatteryMonitoringEnabled = true
+        }
+        guard device.batteryState == .unplugged else { return false }
+        return device.batteryLevel >= 0 && device.batteryLevel < 0.20
     }
 
     private var isThermallyThrottled: Bool {
@@ -592,9 +622,15 @@ final class PhotoBackupEngine {
         // candidates would leave the queue waiting for a completion that
         // never comes. Only a real enqueue counts against the limit.
         while settings.isEnabled, inFlightJobs < activeProfile.inFlight {
-            guard let job = nextDueJob() else { break }
+            // A video export and its two file copies are the heaviest work the
+            // app does. One at a time keeps an old phone from overheating or
+            // running out of space while two videos are staged.
+            guard let job = nextDueJob(includeVideos: inFlightVideoJobs < 1) else { break }
             if let reason = pauseReason() {
                 Diagnostics.shared.record("backup pump stopped reason=\(reason)")
+                if reason == "disk" {
+                    lastError = Strings.backupFailed(Strings.backupFailedDiskLow)
+                }
                 scheduleResume(after: 60)
                 break
             }
@@ -609,15 +645,19 @@ final class PhotoBackupEngine {
         saveState()
         // A completion may have freed a slot while this pass was finishing;
         // it called `pumpIfPossible` while `isPumping` was still true.
-        if nextDueJob() != nil {
+        if nextDueJob(includeVideos: inFlightVideoJobs < 1) != nil {
             pumpIfPossible()
         }
     }
 
     /// The first job that is due and has no running transfer.
-    private func nextDueJob() -> Job? {
+    ///
+    /// Only one video may be in flight, so the caller can exclude them while
+    /// another one is staging or uploading.
+    private func nextDueJob(includeVideos: Bool = true) -> Job? {
         queue.first { job in
             guard job.taskIDs.isEmpty else { return false }
+            if !includeVideos, job.mime.hasPrefix("video/") { return false }
             guard let next = job.nextAttempt else { return true }
             return next <= Date()
         }
@@ -628,11 +668,26 @@ final class PhotoBackupEngine {
         queue.reduce(0) { $0 + ($1.taskIDs.isEmpty ? 0 : 1) }
     }
 
+    /// Videos use far more memory and disk I/O than photos during their
+    /// export and copy, so they never overlap even on the high profile.
+    private var inFlightVideoJobs: Int {
+        queue.reduce(0) { count, job in
+            count + ((!job.taskIDs.isEmpty && job.mime.hasPrefix("video/")) ? 1 : 0)
+        }
+    }
+
     /// Start the next transfers after one of the in-flight jobs settled.
     private func pumpIfPossible() {
-        guard settings.isEnabled, !isPumping, inFlightJobs < activeProfile.inFlight,
-              pauseReason() == nil
+        guard settings.isEnabled, !isPumping, inFlightJobs < activeProfile.inFlight
         else { return }
+        if let reason = pauseReason() {
+            // Freeing space and plugging the phone in have no notification
+            // that would restart the pump, so poll again in a minute.
+            if reason == "disk" || reason == "battery" {
+                scheduleResume(after: 60)
+            }
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self, let client = await self.resolveClient() else { return }
             await self.pumpUploads(client: client)
@@ -918,6 +973,22 @@ final class PhotoBackupEngine {
         return Int64(values?.fileSize ?? 0)
     }
 
+    /// The space left on the volume that holds the staging copies.
+    ///
+    /// `volumeAvailableCapacityForImportantUsage` counts purgeable caches as
+    /// free, so a video copy could still run out of space. The plain available
+    /// capacity is what a write can actually use.
+    private static func freeDiskBytes() -> Int64 {
+        let values = try? stagingDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityKey]
+        )
+        return Int64(values?.volumeAvailableCapacity ?? 0)
+    }
+
+    /// The room that must remain after the staged copy, for the multipart
+    /// body and for iOS itself.
+    private static let minimumFreeDiskBytes: Int64 = 1_073_741_824
+
     private static func write(
         resource: PHAssetResource,
         to url: URL
@@ -995,6 +1066,25 @@ final class PhotoBackupEngine {
             removeStagedFiles(job.id)
             removeFromQueue(job.id)
             saveState()
+            return false
+        }
+
+        // The multipart envelope is a second full copy of the file. On a phone
+        // that is almost full, letting that copy run can fill the data volume
+        // and take the whole system down with it. Check the space again after
+        // staging, when the real size is known.
+        let stagedBytes = staged.reduce(Int64(0)) { $0 + $1.size }
+        let freeBytes = Self.freeDiskBytes()
+        let neededBytes = stagedBytes + Self.minimumFreeDiskBytes
+        if freeBytes < neededBytes {
+            Diagnostics.shared.record(
+                "backup disk low free=\(freeBytes) need=\(neededBytes) name=\(job.name)"
+            )
+            staged.forEach { try? FileManager.default.removeItem(at: $0.url) }
+            removeStagedFiles(job.id)
+            lastError = Strings.backupFailed(Strings.backupFailedDiskLow)
+            diskPressureUntil = Date().addingTimeInterval(5 * 60)
+            scheduleResume(after: 5 * 60)
             return false
         }
 
