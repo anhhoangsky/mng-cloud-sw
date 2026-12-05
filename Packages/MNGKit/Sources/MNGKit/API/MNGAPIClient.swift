@@ -465,8 +465,21 @@ public actor MNGAPIClient {
             throw APIError.invalid(status: 0)
         }
         defer { try? input.close() }
-        while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
-            try output.write(contentsOf: chunk)
+        // Foundation hands the chunks back as autoreleased data. A single
+        // copy of a 1.8 GB video therefore kept ~1.8 GB alive until the run
+        // loop drained the pool, which made iOS kill the app on an iPhone
+        // 11 Pro Max. Draining after every chunk keeps the peak at 1 MB.
+        var finished = false
+        while !finished {
+            try autoreleasepool {
+                guard let chunk = try input.read(upToCount: 1_048_576),
+                      !chunk.isEmpty
+                else {
+                    finished = true
+                    return
+                }
+                try output.write(contentsOf: chunk)
+            }
         }
 
         try output.write(contentsOf: Data("\r\n".utf8))

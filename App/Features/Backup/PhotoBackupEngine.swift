@@ -856,8 +856,10 @@ final class PhotoBackupEngine {
             }
             staged.append(file)
         }
+        let stagedBytes = staged.reduce(Int64(0)) { $0 + $1.size }
         Diagnostics.shared.record(
             "backup staged name=\(job.name) files=\(staged.count) "
+                + "bytes=\(stagedBytes) "
                 + "footprint=\(Diagnostics.memoryFootprintMB())MB"
         )
         return staged
