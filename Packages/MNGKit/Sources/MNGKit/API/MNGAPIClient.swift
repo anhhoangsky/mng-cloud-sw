@@ -70,6 +70,16 @@ public actor MNGAPIClient {
         return response
     }
 
+    /// `POST /v1/auth/refresh`: re-sign the current session with a fresh
+    /// lifetime. The server keeps the CSRF token, and `HTTPCookieStorage`
+    /// replaces the cookie with the re-issued one.
+    public func refresh() async throws -> AuthResponse {
+        let request = try makeRequest(method: .post, path: "/v1/auth/refresh", csrf: true)
+        let response: AuthResponse = try await perform(request)
+        remember(response.csrf)
+        return response
+    }
+
     public func login(username: String, password: String) async throws -> AuthResponse {
         let body = try encode(LoginBody(username: username, password: password))
         let request = try makeRequest(

@@ -5,6 +5,7 @@ import SwiftUI
 /// PWA `App` component.
 struct AppRootView: View {
     @State private var store = SessionStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -34,6 +35,10 @@ struct AppRootView: View {
         }
         .onChange(of: store.phase) { _, phase in
             Diagnostics.shared.record("session phase \(phase)")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await store.refreshIfNeeded() }
         }
     }
 }

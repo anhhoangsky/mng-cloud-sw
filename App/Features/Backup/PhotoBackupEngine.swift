@@ -151,9 +151,10 @@ final class PhotoBackupEngine {
 
     /// The limits of the selected mode.
     ///
-    /// `.auto` uses the amount of RAM: a 4 GB phone gets the medium profile,
-    /// a 6 GB or larger phone can afford the high one. The setting can still
-    /// be changed by hand, because the rest of the system matters too.
+    /// `.auto` uses the amount of RAM: a phone advertised with 4 GB reports
+    /// just under 4 GiB, so the medium profile starts at 3 GiB. A 6 GB or
+    /// larger phone can afford the high one. The setting can still be changed
+    /// by hand, because the rest of the system matters too.
     private var activeProfile: PerformanceProfile {
         switch settings.performance {
         case .economy: return Self.lowProfile
@@ -162,7 +163,7 @@ final class PhotoBackupEngine {
         case .auto:
             let ram = ProcessInfo.processInfo.physicalMemory
             if ram >= 6 * 1024 * 1024 * 1024 { return Self.highProfile }
-            if ram >= 4 * 1024 * 1024 * 1024 { return Self.mediumProfile }
+            if ram >= 3 * 1024 * 1024 * 1024 { return Self.mediumProfile }
             return Self.lowProfile
         }
     }
@@ -255,9 +256,12 @@ final class PhotoBackupEngine {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.memoryPressureUntil = Date().addingTimeInterval(60)
+                    // A disabled backup is not staging anything, so a warning
+                    // must not arm a pause that would delay the next enable.
+                    guard let self, self.settings.isEnabled else { return }
+                    self.memoryPressureUntil = Date().addingTimeInterval(60)
                     Diagnostics.shared.record("backup paused memory warning")
-                    self?.scheduleResume(after: 60)
+                    self.scheduleResume(after: 60)
                 }
             }
         )
@@ -569,34 +573,54 @@ final class PhotoBackupEngine {
         }
         let slots = activeProfile.inFlight - inFlightJobs
         guard slots > 0 else { return }
-        let due = queue.filter { job in
+        let dueCount = queue.reduce(0) { count, job in
+            guard job.taskIDs.isEmpty else { return count }
+            guard let next = job.nextAttempt else { return count + 1 }
+            return next <= Date() ? count + 1 : count
+        }
+        guard dueCount > 0 else { return }
+        Diagnostics.shared.record(
+            "backup pump slots=\(slots) due=\(dueCount) inFlight=\(inFlightJobs)"
+        )
+
+        isPumping = true
+        var enqueued = 0
+        let total = min(dueCount, slots)
+        // Keep taking jobs until the slots are really filled. A job that is
+        // already in the library, unreadable, or fails before the transfer
+        // starts never becomes an in-flight task; stopping after `slots`
+        // candidates would leave the queue waiting for a completion that
+        // never comes. Only a real enqueue counts against the limit.
+        while settings.isEnabled, inFlightJobs < activeProfile.inFlight {
+            guard let job = nextDueJob() else { break }
+            if let reason = pauseReason() {
+                Diagnostics.shared.record("backup pump stopped reason=\(reason)")
+                scheduleResume(after: 60)
+                break
+            }
+            if await upload(job: job, client: client) {
+                enqueued += 1
+                status = .uploading(done: enqueued, total: max(total, enqueued))
+            }
+        }
+        isPumping = false
+        lastRun = Date()
+        status = .idle
+        saveState()
+        // A completion may have freed a slot while this pass was finishing;
+        // it called `pumpIfPossible` while `isPumping` was still true.
+        if nextDueJob() != nil {
+            pumpIfPossible()
+        }
+    }
+
+    /// The first job that is due and has no running transfer.
+    private func nextDueJob() -> Job? {
+        queue.first { job in
             guard job.taskIDs.isEmpty else { return false }
             guard let next = job.nextAttempt else { return true }
             return next <= Date()
         }
-        let batch = Array(due.prefix(slots))
-        guard !batch.isEmpty else { return }
-        Diagnostics.shared.record(
-            "backup pump jobs=\(batch.count) inFlight=\(inFlightJobs)"
-        )
-
-        isPumping = true
-        defer { isPumping = false }
-        var done = 0
-        for job in batch {
-            guard settings.isEnabled else { return }
-            if let reason = pauseReason() {
-                Diagnostics.shared.record("backup pump stopped reason=\(reason)")
-                scheduleResume(after: 60)
-                return
-            }
-            await upload(job: job, client: client)
-            done += 1
-            status = .uploading(done: done, total: batch.count)
-        }
-        lastRun = Date()
-        status = .idle
-        saveState()
     }
 
     /// The jobs whose files the system is transferring right now.
@@ -927,7 +951,13 @@ final class PhotoBackupEngine {
     }
 
     /// Stage one job and hand it to the background session.
-    private func upload(job: Job, client: MNGAPIClient) async {
+    ///
+    /// Returns `true` only when at least one transfer was actually handed to
+    /// the system. A job that is already in the library, cannot be read, or
+    /// fails while its body is prepared returns `false`, so the caller can
+    /// move on to the next photo instead of waiting for a completion.
+    @discardableResult
+    private func upload(job: Job, client: MNGAPIClient) async -> Bool {
         // A previous attempt left its scratch files behind. The job has no
         // running task here, so nothing reads them any more.
         removeStagedFiles(job.id)
@@ -935,7 +965,7 @@ final class PhotoBackupEngine {
         guard !staged.isEmpty else {
             Diagnostics.shared.record("backup unreadable name=\(job.name)")
             recordFailure(job, reason: Strings.backupFailedUnreadable)
-            return
+            return false
         }
 
         // The server knows what is already in the library; asking it first
@@ -961,7 +991,7 @@ final class PhotoBackupEngine {
             removeStagedFiles(job.id)
             removeFromQueue(job.id)
             saveState()
-            return
+            return false
         }
 
         // The bodies are all prepared before the first transfer starts, so
@@ -999,7 +1029,7 @@ final class PhotoBackupEngine {
             // this attempt can go. The next attempt stages a fresh copy.
             owned.forEach { try? FileManager.default.removeItem(at: $0) }
             recordFailure(job, reason: Strings.backupFailedPrepare)
-            return
+            return false
         }
 
         stagedFiles[job.id] = preparedParts.map(\.bodyFile)
@@ -1030,6 +1060,7 @@ final class PhotoBackupEngine {
         Diagnostics.shared.record(
             "backup enqueued name=\(job.name) parts=\(preparedParts.count)"
         )
+        return true
     }
 
     private func addTaskID(_ taskID: Int, for jobID: UUID) {

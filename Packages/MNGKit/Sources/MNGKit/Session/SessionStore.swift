@@ -43,6 +43,26 @@ public final class SessionStore {
     @ObservationIgnored private let clientFactory: (MNGServer) -> MNGAPIClient
     @ObservationIgnored private var client: MNGAPIClient?
     @ObservationIgnored private var didStart = false
+    /// The last time the foreground hook checked the session lifetime.
+    @ObservationIgnored private var lastRefreshCheck: Date?
+
+    /// The server issues a 30-day cookie. Refresh it when less than a week is
+    /// left, so a phone that opens the app at least monthly never asks for the
+    /// password again.
+    private static let refreshWindow: Int64 = 7 * 24 * 60 * 60
+
+    private static func needsRefresh(_ response: AuthResponse) -> Bool {
+        guard response.expiresAt > 0 else { return false }
+        let now = Int64(Date().timeIntervalSince1970)
+        return response.expiresAt - now < refreshWindow
+    }
+
+    /// A failed refresh is harmless: the current cookie is still valid until
+    /// its own expiry, and the next foreground tries again.
+    private func refreshed(_ response: AuthResponse, with api: MNGAPIClient) async -> AuthResponse {
+        guard Self.needsRefresh(response) else { return response }
+        return (try? await api.refresh()) ?? response
+    }
 
     public init(
         defaults: UserDefaults = .standard,
@@ -97,7 +117,8 @@ public final class SessionStore {
 
         do {
             let response = try await api.me()
-            session = Session(response)
+            session = Session(await refreshed(response, with: api))
+            lastRefreshCheck = Date()
             phase = .ready
         } catch let error as APIError where error.status == 401 {
             await api.setCSRF(nil)
@@ -161,6 +182,7 @@ public final class SessionStore {
             password = ""
             loginErrorField = nil
             logoutError = nil
+            lastRefreshCheck = Date()
             phase = .ready
         } catch let error as APIError {
             loginError = APIMessages.login(error)
@@ -213,6 +235,29 @@ public final class SessionStore {
     /// Dismiss the logout failure banner/alert.
     public func clearLogoutError() {
         logoutError = nil
+    }
+
+    /// Called when the app becomes active again.
+    ///
+    /// The launch check already refreshes a nearly expired session. This keeps
+    /// an app that stays suspended for days from carrying the old cookie past
+    /// its expiry without ever asking the server. The check is throttled so a
+    /// quick switch between apps does not call the server every time.
+    public func refreshIfNeeded() async {
+        guard phase == .ready, let api = client else { return }
+        let now = Date()
+        if let lastRefreshCheck, now.timeIntervalSince(lastRefreshCheck) < 60 * 60 {
+            return
+        }
+        lastRefreshCheck = now
+        do {
+            let response = try await api.me()
+            session = Session(await refreshed(response, with: api))
+        } catch let error as APIError where error.status == 401 {
+            await expireSession()
+        } catch {
+            // Offline or a server hiccup: keep the session and try next time.
+        }
     }
 
     /// A later API call hit `401`: forget the session and show the login card.
